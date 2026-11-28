@@ -47,6 +47,15 @@ class PipelineProtoGeneratorTest {
     Path tempDir;
 
     @Test
+    void rejectsRetiredSpringGrpcUnaryOption() {
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+            () -> PipelineProtoGenerator.main(new String[] {"--spring-grpc-unary"}));
+        assertTrue(error.getMessage().contains("--spring-grpc-unary"));
+        assertTrue(error.getMessage().contains("ADR-0094"));
+        assertTrue(error.getMessage().contains("pipelineframework-spring-host-starter"));
+    }
+
+    @Test
     void v3PagedSourceAddsPageRpcWithoutChangingRemoteProcess() throws Exception {
         Path config = tempDir.resolve("paged.yaml");
         Path output = tempDir.resolve("paged-generated");

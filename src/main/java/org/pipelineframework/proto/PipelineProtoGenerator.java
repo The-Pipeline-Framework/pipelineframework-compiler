@@ -256,6 +256,10 @@ public class PipelineProtoGenerator {
                         typesProtoName = arg.substring("--types-proto-name=".length());
                     } else if ("--types-proto-name".equals(arg) && i + 1 < args.length) {
                         typesProtoName = args[++i];
+                    } else if ("--spring-grpc-unary".equals(arg)) {
+                        throw new IllegalArgumentException(
+                            "Option '--spring-grpc-unary' has been retired by ADR-0094; "
+                                + "use pipelineframework-spring-host-starter over the ADR-0092 Foreign Function & Connector Host instead.");
                     } else if ("--help".equals(arg) || "-h".equals(arg)) {
                         printUsage();
                         System.exit(0);
