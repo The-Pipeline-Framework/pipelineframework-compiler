@@ -77,73 +77,6 @@ class PipelineTargetResolutionPhaseTest {
     }
 
     @Test
-    void springProfileResolvesLocalServerStepToLocalClientStep() throws Exception {
-        PipelineTargetResolutionPhase phase = new PipelineTargetResolutionPhase();
-        PipelineCompilationContext context = new PipelineCompilationContext(null, org.pipelineframework.processor.Jsr269SourceInventory.empty());
-        context.setRendererProfile("spring");
-        context.setTransportMode(PipelineTransport.LOCAL);
-        context.setStepModels(List.of(step("SpringLocalStep", DeploymentRole.PIPELINE_SERVER)));
-
-        phase.execute(context);
-
-        PipelineStepModel updated = context.getStepModels().getFirst();
-        assertEquals(Set.of(GenerationTarget.LOCAL_CLIENT_STEP), updated.enabledTargets());
-        assertEquals(Set.of(GenerationTarget.LOCAL_CLIENT_STEP), context.getResolvedTargets());
-    }
-
-    @Test
-    void springProfileResolvesRestServerStepToRestResourceAndUnaryStep() throws Exception {
-        PipelineTargetResolutionPhase phase = new PipelineTargetResolutionPhase();
-        PipelineCompilationContext context = new PipelineCompilationContext(null, org.pipelineframework.processor.Jsr269SourceInventory.empty());
-        context.setRendererProfile("spring");
-        context.setTransportMode(PipelineTransport.REST);
-        context.setStepModels(List.of(step("SpringRestStep", DeploymentRole.PIPELINE_SERVER)));
-
-        phase.execute(context);
-
-        PipelineStepModel updated = context.getStepModels().getFirst();
-        assertEquals(Set.of(GenerationTarget.REST_RESOURCE, GenerationTarget.LOCAL_CLIENT_STEP), updated.enabledTargets());
-        assertEquals(Set.of(GenerationTarget.REST_RESOURCE, GenerationTarget.LOCAL_CLIENT_STEP), context.getResolvedTargets());
-    }
-
-    @Test
-    void springProfileResolvesOnlyFirstRestServerStepToRestResource() throws Exception {
-        PipelineTargetResolutionPhase phase = new PipelineTargetResolutionPhase();
-        PipelineCompilationContext context = new PipelineCompilationContext(null, org.pipelineframework.processor.Jsr269SourceInventory.empty());
-        context.setRendererProfile("spring");
-        context.setTransportMode(PipelineTransport.REST);
-        context.setStepModels(List.of(
-            step("SideEffectSpringServer", DeploymentRole.PIPELINE_SERVER)
-                .toBuilder()
-                .sideEffect(true)
-                .build(),
-            step("DelegatedSpringServer", DeploymentRole.PIPELINE_SERVER)
-                .toBuilder()
-                .delegateService(ClassName.get("com.example.delegate", "DelegatedSpringService"))
-                .build(),
-            step("SpringRestEntrypoint", DeploymentRole.PIPELINE_SERVER),
-            step("SpringLocalContinuation", DeploymentRole.PIPELINE_SERVER)));
-
-        phase.execute(context);
-
-        assertEquals(
-            Set.of(GenerationTarget.LOCAL_CLIENT_STEP),
-            context.getStepModels().get(0).enabledTargets());
-        assertEquals(
-            Set.of(GenerationTarget.LOCAL_CLIENT_STEP),
-            context.getStepModels().get(1).enabledTargets());
-        assertEquals(
-            Set.of(GenerationTarget.REST_RESOURCE, GenerationTarget.LOCAL_CLIENT_STEP),
-            context.getStepModels().get(2).enabledTargets());
-        assertEquals(
-            Set.of(GenerationTarget.LOCAL_CLIENT_STEP),
-            context.getStepModels().get(3).enabledTargets());
-        assertEquals(
-            Set.of(GenerationTarget.REST_RESOURCE, GenerationTarget.LOCAL_CLIENT_STEP),
-            context.getResolvedTargets());
-    }
-
-    @Test
     void defaultsToGrpcWhenTransportModeIsNull() throws Exception {
         PipelineTargetResolutionPhase phase = new PipelineTargetResolutionPhase();
         PipelineCompilationContext context = new PipelineCompilationContext(null, org.pipelineframework.processor.Jsr269SourceInventory.empty());
@@ -196,19 +129,6 @@ class PipelineTargetResolutionPhaseTest {
         assertEquals(original.sideEffect(), updated.sideEffect());
         assertEquals(original.cacheKeyGenerator(), updated.cacheKeyGenerator());
         assertEquals(Set.of(GenerationTarget.REST_RESOURCE), updated.enabledTargets());
-    }
-
-    @Test
-    void springGrpcBlockingClientUsesOnlyNonblockingRemoteAdapter() throws Exception {
-        PipelineTargetResolutionPhase phase = new PipelineTargetResolutionPhase();
-        PipelineCompilationContext context = new PipelineCompilationContext(null,
-            org.pipelineframework.processor.Jsr269SourceInventory.empty());
-        context.setRendererProfile("spring");
-        context.setTransportMode(PipelineTransport.GRPC);
-        context.setStepModels(List.of(step("ProcessRemoteService", DeploymentRole.ORCHESTRATOR_CLIENT)
-            .toBuilder().serviceApiKind(org.pipelineframework.processor.ir.ServiceApiKind.BLOCKING).build()));
-        phase.execute(context);
-        assertEquals(Set.of(GenerationTarget.CLIENT_STEP), context.getStepModels().getFirst().enabledTargets());
     }
 
     @Test

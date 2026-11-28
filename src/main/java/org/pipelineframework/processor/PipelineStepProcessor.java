@@ -56,7 +56,7 @@ import org.pipelineframework.processor.util.RoleMetadataGenerator;
     "tpf.census.mode",
     "tpf.census.preview",
     "tpf.census.hostSocket",
-    "pipeline.codegen.rendererProfile" // Optional: renderer profile selection (quarkus|spring)
+    "pipeline.codegen.rendererProfile" // Optional: renderer profile selection (quarkus)
 })
 @SupportedSourceVersion(SourceVersion.RELEASE_21)
 public class PipelineStepProcessor extends AbstractProcessingTool {
