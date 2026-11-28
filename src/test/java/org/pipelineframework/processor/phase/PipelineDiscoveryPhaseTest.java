@@ -217,14 +217,28 @@ class PipelineDiscoveryPhaseTest {
 
     @Test
     void testDiscoveryPhaseExecution_acceptsRendererProfileOption() throws Exception {
-        when(processingEnv.getOptions()).thenReturn(Map.of("pipeline.codegen.rendererProfile", "SPRING"));
+        when(processingEnv.getOptions()).thenReturn(Map.of("pipeline.codegen.rendererProfile", "QUARKUS"));
 
         PipelineDiscoveryPhase phase = new PipelineDiscoveryPhase();
         PipelineCompilationContext context = new PipelineCompilationContext(processingEnv, org.pipelineframework.processor.Jsr269SourceInventoryTestSupport.snapshot(roundEnv));
 
         phase.execute(context);
 
-        assertEquals("spring", context.getRendererProfile());
+        assertEquals("quarkus", context.getRendererProfile());
+    }
+
+    @Test
+    void testDiscoveryPhaseExecution_rejectsRetiredSpringRendererProfileOption() {
+        when(processingEnv.getOptions()).thenReturn(Map.of("pipeline.codegen.rendererProfile", "SPRING"));
+
+        PipelineDiscoveryPhase phase = new PipelineDiscoveryPhase();
+        PipelineCompilationContext context = new PipelineCompilationContext(processingEnv, org.pipelineframework.processor.Jsr269SourceInventoryTestSupport.snapshot(roundEnv));
+
+        IllegalArgumentException error =
+            assertThrows(IllegalArgumentException.class, () -> phase.execute(context));
+
+        assertTrue(error.getMessage().contains("ADR-0094"));
+        assertTrue(error.getMessage().contains("pipelineframework-spring-host-starter"));
     }
 
     @Test
@@ -239,19 +253,18 @@ class PipelineDiscoveryPhaseTest {
 
         assertTrue(error.getMessage().contains("pipeline.codegen.rendererProfile"));
         assertTrue(error.getMessage().contains("quarkus"));
-        assertTrue(error.getMessage().contains("spring"));
     }
 
     @Test
     void testDiscoveryPhaseExecution_acceptsLegacyRendererProfileOption() throws Exception {
-        when(processingEnv.getOptions()).thenReturn(Map.of("pipeline.codegen.renderer-profile", "SPRING"));
+        when(processingEnv.getOptions()).thenReturn(Map.of("pipeline.codegen.renderer-profile", "QUARKUS"));
 
         PipelineDiscoveryPhase phase = new PipelineDiscoveryPhase();
         PipelineCompilationContext context = new PipelineCompilationContext(processingEnv, org.pipelineframework.processor.Jsr269SourceInventoryTestSupport.snapshot(roundEnv));
 
         phase.execute(context);
 
-        assertEquals("spring", context.getRendererProfile());
+        assertEquals("quarkus", context.getRendererProfile());
     }
 
     @Test

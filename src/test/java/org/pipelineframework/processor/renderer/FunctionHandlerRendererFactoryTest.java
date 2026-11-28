@@ -31,29 +31,22 @@ class FunctionHandlerRendererFactoryTest {
     }
 
     @Test
-    void createRendererSupportsSpringProfile() {
-        AbstractFunctionHandlerRenderer renderer = FunctionHandlerRendererFactory.createRenderer("spring");
-        AbstractOrchestratorFunctionHandlerRenderer orchestratorRenderer =
-            FunctionHandlerRendererFactory.createOrchestratorRenderer("spring");
-
-        assertNotNull(renderer);
-        assertNotNull(orchestratorRenderer);
-    }
-
-    @Test
     void createRendererNormalizesProfileInput() {
         AbstractFunctionHandlerRenderer renderer = FunctionHandlerRendererFactory.createRenderer("  QuArKuS  ");
         AbstractOrchestratorFunctionHandlerRenderer orchestratorRenderer =
-            FunctionHandlerRendererFactory.createOrchestratorRenderer("  SpRiNg  ");
+            FunctionHandlerRendererFactory.createOrchestratorRenderer("  QuArKuS  ");
 
         assertNotNull(renderer);
         assertNotNull(orchestratorRenderer);
     }
 
     @Test
-    void createRendererRejectsUnsupportedProfile() {
+    void createRendererRejectsUnsupportedAndRetiredProfiles() {
         assertThrows(IllegalArgumentException.class, () -> FunctionHandlerRendererFactory.createRenderer("reactive"));
         assertThrows(IllegalArgumentException.class,
             () -> FunctionHandlerRendererFactory.createOrchestratorRenderer("reactive"));
+        assertThrows(IllegalArgumentException.class, () -> FunctionHandlerRendererFactory.createRenderer("spring"));
+        assertThrows(IllegalArgumentException.class,
+            () -> FunctionHandlerRendererFactory.createOrchestratorRenderer("spring"));
     }
 }

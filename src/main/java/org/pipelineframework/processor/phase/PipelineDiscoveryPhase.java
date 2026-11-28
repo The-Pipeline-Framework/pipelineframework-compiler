@@ -332,10 +332,15 @@ public class PipelineDiscoveryPhase implements PipelineCompilationPhase {
 
         String normalized = rawValue.trim().toLowerCase(java.util.Locale.ROOT);
         return switch (normalized) {
-            case "quarkus", "spring" -> normalized;
+            case "quarkus" -> normalized;
+            case "spring" -> throw new IllegalArgumentException(
+                "Invalid value for '" + RENDERER_PROFILE_OPTION + "': '" + rawValue
+                    + "'. The 'spring' renderer profile has been retired by ADR-0094; "
+                    + "use pipelineframework-spring-host-starter over the ADR-0092 Foreign Function & Connector Host instead. "
+                    + "Supported values: quarkus.");
             default -> throw new IllegalArgumentException(
                 "Invalid value for '" + RENDERER_PROFILE_OPTION + "': '" + rawValue
-                    + "'. Supported values: quarkus, spring.");
+                    + "'. Supported values: quarkus.");
         };
     }
 

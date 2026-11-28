@@ -44,7 +44,6 @@ public final class FunctionHandlerRendererFactory {
     private static final String PROVIDER_GCP = "gcp";
     private static final String PROVIDER_DEFAULT = PROVIDER_AWS;
     private static final String RENDERER_PROFILE_QUARKUS = "quarkus";
-    private static final String RENDERER_PROFILE_SPRING = "spring";
 
     private static final String EXTENSION_AWS = "io.quarkus.amazon.lambda.runtime.AmazonLambdaHandler";
     private static final String EXTENSION_AZURE = "io.quarkus.azure.functions.runtime.AzureFunctionsHandler";
@@ -79,7 +78,7 @@ public final class FunctionHandlerRendererFactory {
     /**
      * Selects a function handler renderer for the requested renderer profile.
      *
-     * @param rendererProfile target profile such as {@code quarkus} or {@code spring}
+     * @param rendererProfile target profile ({@code quarkus})
      * @return renderer instance for the selected profile
      * @throws IllegalArgumentException when the profile is unknown
      */
@@ -89,12 +88,12 @@ public final class FunctionHandlerRendererFactory {
             return createRenderer();
         }
 
-        if (RENDERER_PROFILE_QUARKUS.equals(normalizedProfile) || RENDERER_PROFILE_SPRING.equals(normalizedProfile)) {
+        if (RENDERER_PROFILE_QUARKUS.equals(normalizedProfile)) {
             return createRenderer();
         }
 
         throw new IllegalArgumentException(
-            "Unsupported renderer profile: '" + rendererProfile + "'. Expected one of: quarkus, spring");
+            "Unsupported renderer profile: '" + rendererProfile + "'. Expected: quarkus");
     }
 
     /**
@@ -122,7 +121,7 @@ public final class FunctionHandlerRendererFactory {
     /**
      * Selects a function handler renderer for orchestrator execution using the requested renderer profile.
      *
-     * @param rendererProfile target profile such as {@code quarkus} or {@code spring}
+     * @param rendererProfile target profile ({@code quarkus})
      * @return orchestrator renderer for the selected profile
      * @throws IllegalArgumentException when the profile is unknown
      */
@@ -132,12 +131,12 @@ public final class FunctionHandlerRendererFactory {
             return createOrchestratorRenderer();
         }
 
-        if (RENDERER_PROFILE_QUARKUS.equals(normalizedProfile) || RENDERER_PROFILE_SPRING.equals(normalizedProfile)) {
+        if (RENDERER_PROFILE_QUARKUS.equals(normalizedProfile)) {
             return createOrchestratorRenderer();
         }
 
         throw new IllegalArgumentException(
-            "Unsupported renderer profile: '" + rendererProfile + "'. Expected one of: quarkus, spring");
+            "Unsupported renderer profile: '" + rendererProfile + "'. Expected: quarkus");
     }
 
     private static String normalizeRendererProfile(String rendererProfile) {

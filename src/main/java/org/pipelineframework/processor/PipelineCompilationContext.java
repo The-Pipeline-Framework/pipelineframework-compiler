@@ -597,7 +597,7 @@ public class PipelineCompilationContext {
     /**
      * Sets the renderer profile used for selecting deployment-specific renderers.
      *
-     * @param rendererProfile renderer profile (for example, {@code quarkus} or {@code spring});
+     * @param rendererProfile renderer profile (for example, {@code quarkus});
      *                        blank values are treated as the default
      */
     public void setRendererProfile(String rendererProfile) {

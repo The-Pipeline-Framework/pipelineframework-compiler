@@ -202,25 +202,6 @@ class PipelineBindingConstructionPhaseTest {
     }
 
     @Test
-    void springDelegatedLocalClientStepBuildsLocalBindingOnly() throws Exception {
-        PipelineBindingConstructionPhase phase = new PipelineBindingConstructionPhase();
-        PipelineCompilationContext context = new PipelineCompilationContext(processingEnv, org.pipelineframework.processor.Jsr269SourceInventoryTestSupport.snapshot(roundEnv));
-        context.setRendererProfile("spring");
-        context.setTransportMode(PipelineTransport.LOCAL);
-
-        PipelineStepModel delegatedModel = TestModelFactory
-            .createTestModelWithTargets("DelegatedLocalService", Set.of(GenerationTarget.LOCAL_CLIENT_STEP))
-            .toBuilder()
-            .delegateService(ClassName.get("com.example.lib", "EmbeddingService"))
-            .build();
-        context.setStepModels(List.of(delegatedModel));
-
-        assertDoesNotThrow(() -> phase.execute(context));
-        Map<String, Object> bindings = context.getRendererBindings();
-        assertEquals(Set.of("DelegatedLocalService_local"), bindings.keySet());
-    }
-
-    @Test
     void delegatedStepWithServerTargetsEmitsWarning() throws Exception {
         PipelineBindingConstructionPhase phase = new PipelineBindingConstructionPhase();
         PipelineCompilationContext context = new PipelineCompilationContext(processingEnv, org.pipelineframework.processor.Jsr269SourceInventoryTestSupport.snapshot(roundEnv));
@@ -311,23 +292,6 @@ class PipelineBindingConstructionPhaseTest {
         context.setStepModels(List.of(remote, delegated));
         assertEquals(Set.of("ProcessRemoteService"),
             new PipelineBindingConstructionPhase().expectedDescriptorServices(context));
-    }
-
-    @Test
-    void springGrpcDescriptorWithoutPipelineServiceNamesGeneratorOption() {
-        PipelineBindingConstructionPhase phase = new PipelineBindingConstructionPhase();
-        PipelineCompilationContext context = new PipelineCompilationContext(processingEnv,
-            org.pipelineframework.processor.Jsr269SourceInventoryTestSupport.snapshot(roundEnv));
-        context.setRendererProfile("spring");
-        context.setTransportMode(PipelineTransport.GRPC);
-        context.setDescriptorSet(descriptorSetForService("AnotherService"));
-        context.setStepModels(List.of(TestModelFactory.createTestModelWithTargets("LocalService",
-            Set.of(GenerationTarget.LOCAL_CLIENT_STEP)).toBuilder()
-            .deploymentRole(DeploymentRole.PIPELINE_SERVER).build()));
-
-        IllegalStateException error = assertThrows(IllegalStateException.class, () -> phase.execute(context));
-        assertTrue(error.getMessage().contains("PipelineService.Run"));
-        assertTrue(error.getMessage().contains("--spring-grpc-unary"));
     }
 
     private static DescriptorProtos.FileDescriptorSet descriptorSetForService(String serviceName) {

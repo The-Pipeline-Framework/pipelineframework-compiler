@@ -81,23 +81,15 @@ public class PipelineGenerationPhase implements PipelineCompilationPhase {
 
         // Get the bindings map from the context
         Map<String, Object> bindingsMap = ctx.getRendererBindings();
-        SpringRendererProfileSupport.validateGenerationSupported(ctx);
-        boolean springProfile = SpringRendererProfileSupport.isSpringProfile(ctx);
 
         // Initialize renderers
         GrpcServiceAdapterRenderer grpcRenderer = new GrpcServiceAdapterRenderer(GenerationTarget.GRPC_SERVICE);
         PipelineRenderer<GrpcBinding> clientRenderer =
-            springProfile ? new SpringGrpcClientStepRenderer()
-                : new org.pipelineframework.processor.renderer.ClientStepRenderer(GenerationTarget.CLIENT_STEP);
-        PipelineRenderer<LocalBinding> localClientRenderer = springProfile
-            ? new SpringLocalClientStepRenderer()
-            : new org.pipelineframework.processor.renderer.LocalClientStepRenderer();
-        PipelineRenderer<RestBinding> restClientRenderer = springProfile
-            ? new SpringRestClientStepRenderer()
-            : new RestClientStepRenderer();
-        PipelineRenderer<RestBinding> restRenderer = springProfile
-            ? new SpringRestResourceRenderer()
-            : new RestResourceRenderer();
+            new org.pipelineframework.processor.renderer.ClientStepRenderer(GenerationTarget.CLIENT_STEP);
+        PipelineRenderer<LocalBinding> localClientRenderer =
+            new org.pipelineframework.processor.renderer.LocalClientStepRenderer();
+        PipelineRenderer<RestBinding> restClientRenderer = new RestClientStepRenderer();
+        PipelineRenderer<RestBinding> restRenderer = new RestResourceRenderer();
         RestFunctionHandlerRenderer restFunctionHandlerRenderer = new RestFunctionHandlerRenderer();
         BlockingReactiveBridgeRenderer blockingReactiveBridgeRenderer = new BlockingReactiveBridgeRenderer();
         RemoteOperatorAdapterRenderer remoteOperatorAdapterRenderer = new RemoteOperatorAdapterRenderer();
@@ -281,23 +273,7 @@ public class PipelineGenerationPhase implements PipelineCompilationPhase {
                     queryClientStepRenderer);
         }
 
-        if (SpringRendererProfileSupport.generatesGrpcServer(ctx)) {
-            if (pipelineTemplate == null) {
-                throw new IllegalStateException("Spring GRPC requires a pipeline template");
-            }
-            boolean v3 = pipelineTemplate.dialect() == org.pipelineframework.config.template.PipelineTemplateDialect.V3;
-            new SpringGrpcPipelineServiceRenderer().render(
-                ctx.getStepModels().getFirst(), ctx.getStepModels().getLast(),
-                Jsr269GenerationContext.create(ctx.getProcessingEnv(),
-                    generationPathResolver.resolveRoleOutputDir(ctx, DeploymentRole.PIPELINE_SERVER),
-                    DeploymentRole.PIPELINE_SERVER, enabledAspects, cacheKeyGenerator, descriptorSet,
-                    ctx.getTransportMode(), pipelineTemplate.basePackage(), null, v3,
-                    v3 ? Optional.of(pipelineTemplate.typeModel()) : Optional.empty()));
-            roleMetadataGenerator.recordClassWithRole(pipelineTemplate.basePackage() + ".pipeline."
-                + SpringGrpcPipelineServiceRenderer.CLASS_NAME, DeploymentRole.PIPELINE_SERVER.name());
-        }
-
-        if (!springProfile && ctx.isTransportModeGrpc() && descriptorSet != null) {
+        if (ctx.isTransportModeGrpc() && descriptorSet != null) {
             protobufParserService.generateProtobufParsers(ctx, descriptorSet);
         }
 
@@ -330,7 +306,7 @@ public class PipelineGenerationPhase implements PipelineCompilationPhase {
             }
         }
 
-        if (!springProfile && ctx.isOrchestratorGenerated() && ctx.isTransportModeRest()
+        if (ctx.isOrchestratorGenerated() && ctx.isTransportModeRest()
             && enabledAspects.contains("cache")
             && pipelineTemplate != null
             && pipelineTemplate.dialect() == org.pipelineframework.config.template.PipelineTemplateDialect.V3) {

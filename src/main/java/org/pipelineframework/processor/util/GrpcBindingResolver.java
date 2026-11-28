@@ -84,19 +84,6 @@ public class GrpcBindingResolver {
                 .build();
     }
 
-    /** Resolve the opt-in whole-pipeline unary RPC from the compiled descriptor set. */
-    public Descriptors.MethodDescriptor resolvePipelineRun(DescriptorProtos.FileDescriptorSet descriptorSet) {
-        if (descriptorSet == null || descriptorSet.getFileCount() == 0) {
-            throw new IllegalStateException("Spring GRPC requires a descriptor set containing PipelineService.Run");
-        }
-        Descriptors.ServiceDescriptor service = findServiceDescriptor("PipelineService", descriptorSet);
-        Descriptors.MethodDescriptor method = service.findMethodByName("Run");
-        if (method == null || method.isClientStreaming() || method.isServerStreaming()) {
-            throw new IllegalStateException("PipelineService.Run must be a unary RPC");
-        }
-        return method;
-    }
-
     /**
          * Locate the service descriptor whose name matches the step's configured service.
          *

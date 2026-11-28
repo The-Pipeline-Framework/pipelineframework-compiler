@@ -577,16 +577,14 @@ public class ModelExtractionPhase implements PipelineCompilationPhase {
         }
 
         SupportedServiceSignature serviceSignature = resolveSupportedInternalSignature(
-            ctx,
             serviceClass,
             ctx.getProcessingEnv().getTypeUtils(),
-            ctx.getProcessingEnv().getMessager(),
-            true);
+            ctx.getProcessingEnv().getMessager());
         if (serviceSignature == null) {
             ctx.getCompilerDiagnostics().error(
                 "Internal step service '" + stepDef.executionClass().canonicalName()
                     + "' must implement exactly one supported service interface or declare exactly one public process(In): Uni<Out>"
-                    + springPlainMethodHint(ctx, true) + " method for step '"
+                    + " method for step '"
                     + stepDef.name() + "'");
             return null;
         }
@@ -1435,17 +1433,11 @@ public class ModelExtractionPhase implements PipelineCompilationPhase {
             Types typeUtils,
             javax.annotation.processing.Messager messager,
             Optional<String> delegatedMethodName) {
-        if (delegatedMethodName.isPresent() && isSpringRendererProfile(ctx)) {
-            return resolveSpringDelegatedMethodSignature(ctx, delegateElement, messager, delegatedMethodName.get());
-        }
         if (delegatedMethodName.isPresent()) {
             messager.printMessage(
                 javax.tools.Diagnostic.Kind.ERROR,
-                "Class::method delegated operators are currently supported only by the Spring renderer profile.");
+                "Class::method delegated operators are not supported; reference a ReactiveService implementation class.");
             return Optional.empty();
-        }
-        if (isSpringRendererProfile(ctx)) {
-            return Optional.ofNullable(resolveSupportedInternalSignature(ctx, delegateElement, typeUtils, messager, false));
         }
         ReactiveSignature reactiveSignature = resolveReactiveSignature(delegateElement, typeUtils, messager);
         if (reactiveSignature == null) {
@@ -1460,117 +1452,10 @@ public class ModelExtractionPhase implements PipelineCompilationPhase {
             null));
     }
 
-    private Optional<SupportedServiceSignature> resolveSpringDelegatedMethodSignature(
-            PipelineCompilationContext ctx,
-            TypeElement delegateElement,
-            javax.annotation.processing.Messager messager,
-            String delegatedMethodName) {
-        List<ExecutableElement> publicInstanceMatches = new ArrayList<>();
-        boolean staticMatch = false;
-        boolean namedMethodExists = false;
-        for (Element enclosed : delegateElement.getEnclosedElements()) {
-            if (!(enclosed instanceof ExecutableElement method)
-                || !delegatedMethodName.contentEquals(method.getSimpleName())) {
-                continue;
-            }
-            namedMethodExists = true;
-            if (method.getModifiers().contains(Modifier.STATIC)) {
-                staticMatch = true;
-                continue;
-            }
-            if (method.getModifiers().contains(Modifier.PUBLIC)) {
-                publicInstanceMatches.add(method);
-            }
-        }
-        if (publicInstanceMatches.isEmpty()) {
-            String reason = staticMatch
-                ? "is static, but Spring delegated operator methods must be instance bean methods"
-                : namedMethodExists
-                    ? "is not public"
-                    : "was not found";
-            messager.printMessage(
-                javax.tools.Diagnostic.Kind.ERROR,
-                "Spring delegated operator '" + delegateElement.getQualifiedName() + "::" + delegatedMethodName
-                    + "' " + reason + ".");
-            return Optional.empty();
-        }
-        if (publicInstanceMatches.size() > 1) {
-            messager.printMessage(
-                javax.tools.Diagnostic.Kind.ERROR,
-                "Spring delegated operator '" + delegateElement.getQualifiedName() + "::" + delegatedMethodName
-                    + "' is overloaded. Declare exactly one public instance method with that name.");
-            return Optional.empty();
-        }
-
-        ExecutableElement method = publicInstanceMatches.getFirst();
-        if (method.getParameters().size() != 1) {
-            messager.printMessage(
-                javax.tools.Diagnostic.Kind.ERROR,
-                "Spring delegated operator '" + delegateElement.getQualifiedName() + "::" + delegatedMethodName
-                    + "' must declare exactly one input parameter.");
-            return Optional.empty();
-        }
-        TypeMirror returnType = method.getReturnType();
-        if (returnType.getKind() == TypeKind.VOID) {
-            messager.printMessage(
-                javax.tools.Diagnostic.Kind.ERROR,
-                "Spring delegated operator '" + delegateElement.getQualifiedName() + "::" + delegatedMethodName
-                    + "' must return an output value.");
-            return Optional.empty();
-        }
-
-        TypeName inputType = boxIfPrimitive(TypeName.get(method.getParameters().getFirst().asType()));
-        if (returnType instanceof DeclaredType declaredReturn && declaredReturn.getTypeArguments().size() == 1) {
-            if (isDeclaredType(declaredReturn, "reactor.core.publisher.Mono")) {
-                return Optional.of(new SupportedServiceSignature(
-                    ServiceApiKind.REACTIVE,
-                    StreamingShape.UNARY_UNARY,
-                    inputType,
-                    boxIfPrimitive(TypeName.get(declaredReturn.getTypeArguments().getFirst())),
-                    ReactiveReturnKind.REACTOR_MONO,
-                    null));
-            }
-            if (isDeclaredType(declaredReturn, "java.util.concurrent.CompletionStage")) {
-                return Optional.of(new SupportedServiceSignature(
-                    ServiceApiKind.REACTIVE,
-                    StreamingShape.UNARY_UNARY,
-                    inputType,
-                    boxIfPrimitive(TypeName.get(declaredReturn.getTypeArguments().getFirst())),
-                    ReactiveReturnKind.COMPLETION_STAGE,
-                    null));
-            }
-        }
-
-        if (returnType instanceof DeclaredType declaredReturn && (
-            isDeclaredType(declaredReturn, "reactor.core.publisher.Mono")
-                || isDeclaredType(declaredReturn, "java.util.concurrent.CompletionStage")
-                || isDeclaredType(declaredReturn, "io.smallrye.mutiny.Uni")
-                || isDeclaredType(declaredReturn, "io.smallrye.mutiny.Multi")
-                || isDeclaredType(declaredReturn, "reactor.core.publisher.Flux"))) {
-            String kind = ((TypeElement) declaredReturn.asElement()).getQualifiedName().toString();
-            messager.printMessage(
-                javax.tools.Diagnostic.Kind.ERROR,
-                "Spring delegated operator '" + delegateElement.getQualifiedName() + "::" + delegatedMethodName
-                    + "' does not support return type '" + kind
-                    + "'; use Mono<Out>, CompletionStage<Out>, or a blocking return value.");
-            return Optional.empty();
-        }
-
-        return Optional.of(new SupportedServiceSignature(
-            ServiceApiKind.BLOCKING,
-            StreamingShape.UNARY_UNARY,
-            inputType,
-            boxIfPrimitive(TypeName.get(returnType)),
-            ReactiveReturnKind.MUTINY_UNI,
-            null));
-    }
-
     private SupportedServiceSignature resolveSupportedInternalSignature(
-            PipelineCompilationContext ctx,
             TypeElement serviceElement,
             Types typeUtils,
-            javax.annotation.processing.Messager messager,
-            boolean allowSpringCompletionStageProcess) {
+            javax.annotation.processing.Messager messager) {
         List<SupportedServiceSignature> blockingMatches = new ArrayList<>();
         List<String> blockingMatchNames = new ArrayList<>();
 
@@ -1643,7 +1528,7 @@ public class ModelExtractionPhase implements PipelineCompilationPhase {
             return null;
         }
         if (combinedMatches.isEmpty()) {
-            return resolvePlainUnaryProcessSignature(ctx, serviceElement, messager, allowSpringCompletionStageProcess)
+            return resolvePlainUnaryProcessSignature(serviceElement, messager)
                 .orElse(null);
         }
         SupportedServiceSignature match = combinedMatches.get(0);
@@ -1657,13 +1542,10 @@ public class ModelExtractionPhase implements PipelineCompilationPhase {
     }
 
     private Optional<SupportedServiceSignature> resolvePlainUnaryProcessSignature(
-            PipelineCompilationContext ctx,
             TypeElement serviceElement,
-            javax.annotation.processing.Messager messager,
-            boolean allowSpringCompletionStageProcess) {
+            javax.annotation.processing.Messager messager) {
         List<SupportedServiceSignature> matches = new ArrayList<>();
         List<String> invalidProcessReasons = new ArrayList<>();
-        boolean springProfile = isSpringRendererProfile(ctx);
         for (Element enclosed : serviceElement.getEnclosedElements()) {
             if (!(enclosed instanceof ExecutableElement method)) {
                 continue;
@@ -1682,37 +1564,12 @@ public class ModelExtractionPhase implements PipelineCompilationPhase {
                 invalidProcessReasons.add("process method must return a typed output");
                 continue;
             }
-            if ("processBlocking".equals(methodName) && method.getParameters().size() != 1) {
-                invalidProcessReasons.add("processBlocking method must accept exactly one input parameter");
-                continue;
-            }
-            if ("processBlocking".equals(methodName) && springProfile && returnType.getKind() != TypeKind.VOID) {
-                matches.add(new SupportedServiceSignature(
-                    ServiceApiKind.BLOCKING,
-                    StreamingShape.UNARY_UNARY,
-                    TypeName.get(method.getParameters().getFirst().asType()),
-                    TypeName.get(returnType),
-                    // Blocking services do not have a reactive return. Renderers branch on
-                    // ServiceApiKind first; this value is retained only for model compatibility.
-                    ReactiveReturnKind.MUTINY_UNI,
-                    null));
-                continue;
-            }
             if (!"process".equals(methodName)
                 || !(returnType instanceof DeclaredType declaredReturn)
                 || declaredReturn.getTypeArguments().size() != 1) {
                 continue;
             }
-            ReactiveReturnKind reactiveReturnKind;
-            if (isDeclaredType(declaredReturn, "io.smallrye.mutiny.Uni")) {
-                reactiveReturnKind = ReactiveReturnKind.MUTINY_UNI;
-            } else if (springProfile && isDeclaredType(declaredReturn, "reactor.core.publisher.Mono")) {
-                reactiveReturnKind = ReactiveReturnKind.REACTOR_MONO;
-            } else if (springProfile
-                && allowSpringCompletionStageProcess
-                && isDeclaredType(declaredReturn, "java.util.concurrent.CompletionStage")) {
-                reactiveReturnKind = ReactiveReturnKind.COMPLETION_STAGE;
-            } else {
+            if (!isDeclaredType(declaredReturn, "io.smallrye.mutiny.Uni")) {
                 continue;
             }
             matches.add(new SupportedServiceSignature(
@@ -1720,7 +1577,7 @@ public class ModelExtractionPhase implements PipelineCompilationPhase {
                 StreamingShape.UNARY_UNARY,
                 TypeName.get(method.getParameters().getFirst().asType()),
                 TypeName.get(declaredReturn.getTypeArguments().getFirst()),
-                reactiveReturnKind,
+                ReactiveReturnKind.MUTINY_UNI,
                 null));
         }
 
@@ -1729,7 +1586,6 @@ public class ModelExtractionPhase implements PipelineCompilationPhase {
                 javax.tools.Diagnostic.Kind.ERROR,
                 "Internal service '" + serviceElement.getQualifiedName()
                     + "' declares multiple public process(In): Uni<Out>"
-                    + springPlainMethodHint(ctx, allowSpringCompletionStageProcess)
                     + " methods. Please declare exactly one.");
             return Optional.empty();
         }
@@ -1764,18 +1620,6 @@ public class ModelExtractionPhase implements PipelineCompilationPhase {
 
     private void printVirtualThreadError(PipelineCompilationContext ctx, String message) {
         ctx.getCompilerDiagnostics().error(message);
-    }
-
-    private boolean isSpringRendererProfile(PipelineCompilationContext ctx) {
-        return ctx != null && "spring".equalsIgnoreCase(ctx.getRendererProfile());
-    }
-
-    private String springPlainMethodHint(PipelineCompilationContext ctx, boolean includeCompletionStage) {
-        if (!isSpringRendererProfile(ctx)) {
-            return "";
-        }
-        String completionStageShape = includeCompletionStage ? " or process(In): CompletionStage<Out>" : "";
-        return " or process(In): Mono<Out>" + completionStageShape + " or processBlocking(In): Out";
     }
 
     private boolean isDeclaredType(DeclaredType declaredType, String qualifiedName) {

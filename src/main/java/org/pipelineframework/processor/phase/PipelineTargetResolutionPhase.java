@@ -72,18 +72,15 @@ public class PipelineTargetResolutionPhase implements PipelineCompilationPhase {
     public void execute(PipelineCompilationContext ctx) throws Exception {
         PipelineTransport mode = ctx.getTransportMode();
         PipelineTransport transportMode = Objects.requireNonNullElse(mode, PipelineTransport.GRPC);
-        Optional<PipelineStepModel> springRestEntrypoint = springRestEntrypoint(ctx, transportMode);
         Set<String> localDefinitionServices = localDefinitionServices(ctx);
 
         // Apply transport targets and resolve client/server roles for each step model
         List<PipelineStepModel> updatedModels = new ArrayList<>();
         for (PipelineStepModel model : ctx.getStepModels()) {
-            boolean isSpringRootEntrypoint = springRestEntrypoint.isPresent() && springRestEntrypoint.orElseThrow() == model;
-            PipelineTransport stepTransport = !isSpringRootEntrypoint
-                && ctx.getPlacementModel().isStepLocalInSegment(model)
+            PipelineTransport stepTransport = ctx.getPlacementModel().isStepLocalInSegment(model)
                 ? PipelineTransport.LOCAL
                 : transportMode;
-            Set<GenerationTarget> targets = resolveTargetsForModel(ctx, model, stepTransport, springRestEntrypoint);
+            Set<GenerationTarget> targets = resolveTargetsForModel(model, stepTransport);
             if (model.deferredCompletionSelection().filter(completion -> completion.callback().isEmpty()).isPresent()) {
                 LinkedHashSet<GenerationTarget> decoratedTargets = new LinkedHashSet<>(targets);
                 if (!targets.contains(GenerationTarget.COMMAND_CLIENT_STEP)) {
@@ -179,10 +176,8 @@ public class PipelineTargetResolutionPhase implements PipelineCompilationPhase {
      * @return a set of GenerationTarget values applicable to the given step model
      */
     private Set<GenerationTarget> resolveTargetsForModel(
-            PipelineCompilationContext ctx,
             PipelineStepModel model,
-            PipelineTransport transportMode,
-            Optional<PipelineStepModel> springRestEntrypoint) {
+            PipelineTransport transportMode) {
         if (model.serviceClassName() != null
             && AWAIT_STEP_DESCRIPTOR_CLASS.equals(model.serviceClassName().canonicalName())) {
             return Set.of(GenerationTarget.DEFERRED_COMPLETION_STEP);
@@ -210,62 +205,17 @@ public class PipelineTargetResolutionPhase implements PipelineCompilationPhase {
             // External adapter generation is bound later in PipelineBindingConstructionPhase.
             return Set.of(GenerationTarget.LOCAL_CLIENT_STEP);
         }
-        if (SpringRendererProfileSupport.isSpringProfile(ctx)
-            && transportMode == PipelineTransport.GRPC
-            && model.deploymentRole() == DeploymentRole.PIPELINE_SERVER) {
-            return Set.of(GenerationTarget.LOCAL_CLIENT_STEP);
-        }
-        if (SpringRendererProfileSupport.isSpringProfile(ctx)
-            && transportMode == PipelineTransport.REST
-            && model.sideEffect()
-            && model.deploymentRole() == DeploymentRole.PIPELINE_SERVER) {
-            return Set.of(GenerationTarget.LOCAL_CLIENT_STEP);
-        }
         if (transportMode == PipelineTransport.LOCAL
             && model.sideEffect()
             && model.deploymentRole() == DeploymentRole.PLUGIN_SERVER) {
             return Set.of(GenerationTarget.LOCAL_CLIENT_STEP);
         }
-        if (SpringRendererProfileSupport.isSpringProfile(ctx)
-            && transportMode == PipelineTransport.LOCAL
-            && !model.sideEffect()
-            && model.deploymentRole() == DeploymentRole.PIPELINE_SERVER) {
-            return Set.of(GenerationTarget.LOCAL_CLIENT_STEP);
-        }
-        if (SpringRendererProfileSupport.isSpringProfile(ctx)
-            && transportMode == PipelineTransport.REST
-            && !model.sideEffect()
-            && model.deploymentRole() == DeploymentRole.PIPELINE_SERVER) {
-            if (springRestEntrypoint.filter(entrypoint -> entrypoint == model).isPresent()) {
-                return Set.of(GenerationTarget.REST_RESOURCE, GenerationTarget.LOCAL_CLIENT_STEP);
-            }
-            return Set.of(GenerationTarget.LOCAL_CLIENT_STEP);
-        }
         LinkedHashSet<GenerationTarget> targets = new LinkedHashSet<>(resolveTargetsForRole(model.deploymentRole(), transportMode));
-        boolean springGrpcClient = SpringRendererProfileSupport.isSpringProfile(ctx)
-            && transportMode == PipelineTransport.GRPC
-            && model.deploymentRole() == DeploymentRole.ORCHESTRATOR_CLIENT;
-        if (!springGrpcClient && model.serviceApiKind() != ServiceApiKind.REACTIVE
+        if (model.serviceApiKind() != ServiceApiKind.REACTIVE
             && model.delegateService() == null
             && (model.remoteExecution() == null || !model.remoteExecution().isRemote())) {
             targets.add(GenerationTarget.BLOCKING_REACTIVE_BRIDGE);
         }
         return Collections.unmodifiableSet(targets);
-    }
-
-    private Optional<PipelineStepModel> springRestEntrypoint(PipelineCompilationContext ctx, PipelineTransport transportMode) {
-        if (!SpringRendererProfileSupport.isSpringProfile(ctx) || transportMode != PipelineTransport.REST) {
-            return Optional.empty();
-        }
-        for (PipelineStepModel model : ctx.getStepModels()) {
-            boolean remote = model.remoteExecution() != null && model.remoteExecution().isRemote();
-            if (!model.sideEffect()
-                && model.deploymentRole() == DeploymentRole.PIPELINE_SERVER
-                && model.delegateService() == null
-                && !remote) {
-                return Optional.of(model);
-            }
-        }
-        return Optional.empty();
     }
 }
