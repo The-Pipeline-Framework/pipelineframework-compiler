@@ -202,6 +202,9 @@ public final class PipelinePlacementResolver {
         if (mapping.layout() == PipelineRuntimeMapping.Layout.MONOLITH) {
             return true;
         }
+        if (!isOrchestratorModule(ctx)) {
+            return false;
+        }
         String currentModule = normalize(ctx.getModuleName());
         if (currentModule.isEmpty()) {
             return false;
