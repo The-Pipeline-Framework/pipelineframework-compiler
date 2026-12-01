@@ -149,18 +149,24 @@ class PolyglotCompilerTest {
 
         Path tsOut = temp.resolve("out-ts");
         Path pyOut = temp.resolve("out-py");
+        Path phpOut = temp.resolve("out-php");
 
         PolyglotCompiler.CompileResult tsResult = PolyglotCompiler.compile(PolyglotCompiler.Target.TYPESCRIPT, yaml, tsOut);
         PolyglotCompiler.CompileResult pyResult = PolyglotCompiler.compile(PolyglotCompiler.Target.PYTHON, yaml, pyOut);
+        PolyglotCompiler.CompileResult phpResult = PolyglotCompiler.compile(PolyglotCompiler.Target.PHP, yaml, phpOut);
 
         assertEquals(tsResult.contractVersion(), pyResult.contractVersion());
+        assertEquals(tsResult.contractVersion(), phpResult.contractVersion());
         assertEquals(tsResult.catalogFingerprint(), pyResult.catalogFingerprint());
+        assertEquals(tsResult.catalogFingerprint(), phpResult.catalogFingerprint());
         assertTrue(tsResult.contractVersion().startsWith("sha256:"));
 
-        // Contract bytes must be byte-for-byte identical across TS and Python targets.
+        // Contract bytes must be byte-for-byte identical across TS, Python, and PHP targets.
         String tsContractRaw = Files.readString(tsOut.resolve(PolyglotCompiler.CONTRACT_RELATIVE_PATH));
         String pyContractRaw = Files.readString(pyOut.resolve(PolyglotCompiler.CONTRACT_RELATIVE_PATH));
+        String phpContractRaw = Files.readString(phpOut.resolve(PolyglotCompiler.CONTRACT_RELATIVE_PATH));
         assertEquals(tsContractRaw, pyContractRaw);
+        assertEquals(tsContractRaw, phpContractRaw);
 
         JsonObject contract = JsonParser.parseString(tsContractRaw).getAsJsonObject();
         assertEquals(3, contract.get("schemaVersion").getAsInt());
@@ -224,6 +230,21 @@ class PolyglotCompilerTest {
         assertTrue(pyTypes.contains("overrideNote: str | None"));
         assertTrue(pyTypes.contains("CurrencyCode: TypeAlias = Literal['EUR', 'USD']"));
         assertFalse(pyTypes.contains("fetch_tax"), "Tier-1 engine connector must not appear in foreign Python handlers");
+
+        // Verify PHP precision & ADR-0016 presence/nullability types
+        String phpTypes = Files.readString(phpOut.resolve("types.php"));
+        assertTrue(phpTypes.contains("declare(strict_types=1);"));
+        assertTrue(phpTypes.contains("namespace Tpf\\InvoiceEngine;"));
+        assertTrue(phpTypes.contains("public int $batchSeq,"));
+        assertTrue(phpTypes.contains("public string $grossAmount,"));
+        assertTrue(phpTypes.contains("public string|TpfUnset $memo = new TpfUnset(),"));
+        assertTrue(phpTypes.contains("public string|null $overrideNote,"));
+        assertTrue(phpTypes.contains("interface DecisionOutcome"));
+        assertTrue(phpTypes.contains("final readonly class DecisionOutcome_Approved implements DecisionOutcome"));
+        assertFalse(phpTypes.contains("fetchTax"), "Tier-1 engine connector must not appear in foreign PHP handlers");
+        JsonObject phpManifest = JsonParser.parseString(
+            Files.readString(phpOut.resolve(PolyglotCompiler.MANIFEST_RELATIVE_PATH))).getAsJsonObject();
+        assertEquals("php", phpManifest.get("target").getAsString());
     }
 
     @Test
@@ -257,8 +278,10 @@ class PolyglotCompilerTest {
 
         Path tsOut = temp.resolve("duplex-ts");
         Path pyOut = temp.resolve("duplex-py");
+        Path phpOut = temp.resolve("duplex-php");
         PolyglotCompiler.compile(PolyglotCompiler.Target.TYPESCRIPT, yaml, tsOut);
         PolyglotCompiler.compile(PolyglotCompiler.Target.PYTHON, yaml, pyOut);
+        PolyglotCompiler.compile(PolyglotCompiler.Target.PHP, yaml, phpOut);
 
         JsonObject tsManifest = JsonParser.parseString(
             Files.readString(tsOut.resolve(PolyglotCompiler.MANIFEST_RELATIVE_PATH))).getAsJsonObject();
@@ -270,6 +293,8 @@ class PolyglotCompilerTest {
         assertTrue(tsTypes.contains("(inputs: AsyncIterable<InFrame>, ctx: FunctionContext) => AsyncIterable<OutFrame>"));
         String pyTypes = Files.readString(pyOut.resolve("types.py"));
         assertTrue(pyTypes.contains("def stream_transform(self, inputs: Iterator[InFrame], ctx: FunctionContext) -> Iterator[OutFrame]:"));
+        String phpTypes = Files.readString(phpOut.resolve("types.php"));
+        assertTrue(phpTypes.contains("public function streamTransform(iterable $inputs, FunctionContext $ctx): iterable;"));
 
         // Live Node TypeScript full-duplex host
         Path tsRunner = tsOut.resolve("run.ts");
@@ -313,6 +338,37 @@ class PolyglotCompilerTest {
                 time.sleep(0.2)
             """);
         verifyLiveInterleavedDuplex(List.of("python3", pyRunner.toString()), temp);
+
+        // Live PHP 8.2+ full-duplex host
+        if (isPhp82Available()) {
+            Path phpRunner = phpOut.resolve("run_duplex.php");
+            Files.writeString(phpRunner, """
+                <?php
+                declare(strict_types=1);
+                require_once __DIR__ . '/host.php';
+                use Tpf\\DuplexApp\\FunctionContext;
+                use Tpf\\DuplexApp\\FunctionHandlers;
+                use Tpf\\DuplexApp\\Host;
+                use Tpf\\DuplexApp\\InFrame;
+                use Tpf\\DuplexApp\\OutFrame;
+
+                final class DuplexHandlers implements FunctionHandlers {
+                    public function streamTransform(iterable $inputs, FunctionContext $ctx): iterable {
+                        foreach ($inputs as $frame) {
+                            yield new OutFrame(seq: $frame->seq + 1, doubledAmount: $frame->amount);
+                        }
+                    }
+                }
+
+                $running = Host::start(new DuplexHandlers(), sharedSecret: (string) getenv('TPF_SECRET'));
+                echo 'READY ' . $running->baseUrl() . "\\n";
+                fflush(STDOUT);
+                $running->serve();
+                """);
+            verifyLiveInterleavedDuplex(List.of("php", phpRunner.toString()), phpOut);
+        } else if ("true".equalsIgnoreCase(System.getenv("CI"))) {
+            fail("PHP >= 8.2 (64-bit) is required in CI to verify live PHP full-duplex host");
+        }
     }
 
     private static void verifyLiveInterleavedDuplex(List<String> command, Path workDir) throws Exception {
@@ -698,6 +754,143 @@ class PolyglotCompilerTest {
             """);
 
         runLiveHostVerification(List.of("python3", runner.toString()), temp);
+    }
+
+    @Test
+    void liveEndToEndPhpHostPreservesExactInt64DecimalStreamingAndConnectors(@TempDir Path temp) throws Exception {
+        if (!isPhp82Available()) {
+            if ("true".equalsIgnoreCase(System.getenv("CI"))) {
+                fail("PHP >= 8.2 (64-bit) is required in CI to verify live PHP host");
+            }
+            org.junit.jupiter.api.Assumptions.assumeTrue(false, "PHP >= 8.2 (64-bit) not available on PATH");
+        }
+        Path yaml = temp.resolve("pipeline.yaml");
+        Files.writeString(yaml, FULL_V3_PIPELINE_YAML);
+        Path phpOut = temp.resolve("gen_php");
+        PolyglotCompiler.compile(PolyglotCompiler.Target.PHP, yaml, phpOut);
+
+        // Verify PHP syntax explicitly with `php -l`
+        for (String file : List.of("types.php", "host.php")) {
+            Process lint = new ProcessBuilder("php", "-l", phpOut.resolve(file).toString())
+                .redirectErrorStream(true)
+                .start();
+            String lintOut = new String(lint.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            assertEquals(0, lint.waitFor(), "php -l failed on " + file + ":\n" + lintOut);
+        }
+
+        Path runner = phpOut.resolve("run_php.php");
+        Files.writeString(runner, """
+            <?php
+            declare(strict_types=1);
+            require_once __DIR__ . '/host.php';
+            use Tpf\\InvoiceEngine\\BatchSummary;
+            use Tpf\\InvoiceEngine\\CommandConnectorContext;
+            use Tpf\\InvoiceEngine\\CommandReconcileContext;
+            use Tpf\\InvoiceEngine\\ConnectorHandlers;
+            use Tpf\\InvoiceEngine\\EnrichedLine;
+            use Tpf\\InvoiceEngine\\FunctionContext;
+            use Tpf\\InvoiceEngine\\FunctionHandlers;
+            use Tpf\\InvoiceEngine\\Host;
+            use Tpf\\InvoiceEngine\\InvoiceBatch;
+            use Tpf\\InvoiceEngine\\InvoiceLine;
+            use Tpf\\InvoiceEngine\\PaymentReceipt;
+            use Tpf\\InvoiceEngine\\QueryConnectorContext;
+            use Tpf\\InvoiceEngine\\TpfBusinessRejectionException;
+
+            final class AppHandlers implements FunctionHandlers {
+                public function validateBatch(InvoiceBatch $inp, FunctionContext $ctx): InvoiceBatch {
+                    if ($inp->batchSeq === 0) {
+                        throw new TpfBusinessRejectionException('ZERO_SEQ', 'batchSeq cannot be zero');
+                    }
+                    return new InvoiceBatch(
+                        batchSeq: $inp->batchSeq + 1,
+                        currency: $inp->currency,
+                        decision: $inp->decision,
+                        feeAmount: $inp->feeAmount,
+                        grossAmount: $inp->grossAmount,
+                        overrideNote: $inp->overrideNote,
+                        tags: $inp->tags,
+                        memo: $inp->memo,
+                    );
+                }
+
+                public function splitLines(InvoiceBatch $inp, FunctionContext $ctx): iterable {
+                    yield new InvoiceLine(amount: $inp->grossAmount, lineSeq: $inp->batchSeq);
+                    yield new InvoiceLine(amount: '0.000000001', lineSeq: $inp->batchSeq + 1);
+                }
+
+                public function sumLines(iterable $inputs, FunctionContext $ctx): BatchSummary {
+                    $count = 0;
+                    $seqSum = 0;
+                    $lastAmount = '0';
+                    foreach ($inputs as $item) {
+                        $count++;
+                        $seqSum += $item->lineSeq;
+                        $lastAmount = $item->amount;
+                    }
+                    return new BatchSummary(lineCount: $count, totalAmount: $lastAmount, totalSeq: $seqSum);
+                }
+            }
+
+            final class AppConnectors implements ConnectorHandlers {
+                public function queryLedgerRate(InvoiceLine $inp, QueryConnectorContext $ctx): array {
+                    return [
+                        'outcome' => 'FOUND',
+                        'payload' => new EnrichedLine(
+                            amount: $inp->amount,
+                            lineSeq: $inp->lineSeq,
+                            rateSource: 'secret:' . $ctx->secrets['apiKey'],
+                        ),
+                    ];
+                }
+
+                public function dispatchLedgerSettle(BatchSummary $inp, CommandConnectorContext $ctx): array {
+                    return [
+                        'outcome' => 'SUCCEEDED',
+                        'payload' => new PaymentReceipt(
+                            receiptId: 'tx:' . $ctx->dispatchIdentity->providerIdempotencyKey . ':' . $ctx->secrets['apiKey'],
+                            settledAmount: $inp->totalAmount,
+                        ),
+                        'receiptReference' => 'ledger-rcpt-42',
+                    ];
+                }
+
+                public function reconcileLedgerSettle(CommandReconcileContext $ctx): array {
+                    return [
+                        'outcome' => 'CONFIRMED_SUCCEEDED',
+                        'payload' => new PaymentReceipt(
+                            receiptId: 'reconciled:' . $ctx->recoveryTargetIdentity,
+                            settledAmount: '99999999999999999999.123456789',
+                        ),
+                        'receiptReference' => 'ledger-rcpt-42',
+                    ];
+                }
+            }
+
+            $running = Host::start(new AppHandlers(), new AppConnectors(), sharedSecret: (string) getenv('TPF_SECRET'));
+            echo 'READY ' . $running->baseUrl() . "\\n";
+            fflush(STDOUT);
+            $running->serve();
+            """);
+
+        runLiveHostVerification(List.of("php", runner.toString()), phpOut);
+    }
+
+    private static boolean isPhp82Available() {
+        try {
+            Process proc = new ProcessBuilder("php", "-r", "echo (PHP_VERSION_ID >= 80200 && PHP_INT_SIZE === 8) ? 'OK' : 'NO';")
+                .redirectErrorStream(true)
+                .start();
+            boolean finished = proc.waitFor(5, java.util.concurrent.TimeUnit.SECONDS);
+            if (!finished) {
+                proc.destroyForcibly();
+                return false;
+            }
+            String out = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+            return proc.exitValue() == 0 && "OK".equals(out);
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     private static void runLiveHostVerification(List<String> command, Path workDir) throws Exception {
