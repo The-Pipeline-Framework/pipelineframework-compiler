@@ -227,6 +227,51 @@ class ModelContextRoleEnricherTest {
         assertEquals("ProcessAwaitRestaurantDecisionService", result.get(2).serviceName());
     }
 
+    @Test
+    void enrichKeepsPipelineRuntimePluginHostDistributedWithoutOrchestratorClients() {
+        RoundEnvironment roundEnv = mock(RoundEnvironment.class);
+        when(roundEnv.getElementsAnnotatedWith(org.pipelineframework.annotation.PipelinePlugin.class))
+            .thenReturn(Set.of());
+        when(roundEnv.getElementsAnnotatedWith(PipelineOrchestrator.class))
+            .thenReturn(Set.of());
+
+        PipelineCompilationContext ctx = new PipelineCompilationContext(
+            null,
+            org.pipelineframework.processor.Jsr269SourceInventoryTestSupport.snapshot(roundEnv));
+        ctx.setPluginHost(true);
+        ctx.setTransportMode(PipelineTransport.GRPC);
+        ctx.setModuleName("persistence-svc");
+        ctx.setRuntimeMapping(new PipelineRuntimeMapping(
+            PipelineRuntimeMapping.Layout.PIPELINE_RUNTIME,
+            PipelineRuntimeMapping.Validation.STRICT,
+            new PipelineRuntimeMapping.Defaults(
+                "pipeline",
+                "pipeline-runtime-svc",
+                new PipelineRuntimeMapping.SyntheticDefaults("persistence-svc")),
+            Map.of("pipeline", "pipeline", "plugin", "plugin", "orchestrator", "orchestrator"),
+            Map.of(
+                "pipeline-runtime-svc", "pipeline",
+                "persistence-svc", "plugin",
+                "orchestrator-svc", "orchestrator"),
+            Map.of(),
+            Map.of()));
+        ctx.setAspectModels(List.of(new PipelineAspectModel(
+            "persistence",
+            AspectScope.GLOBAL,
+            AspectPosition.AFTER_STEP,
+            Map.of("pluginImplementationClass", "com.example.PersistencePlugin"))));
+
+        assertTrue(
+            !org.pipelineframework.processor.mapping.PipelinePlacementResolver.hasColocatedSynthetics(ctx),
+            "Distributed PIPELINE_RUNTIME plugin-host module must not report colocated synthetics");
+        List<PipelineStepModel> result = enricher.enrich(
+            ctx,
+            List.of(step("ProcessAService", false), step("PersistenceSideEffect", true)));
+        assertTrue(
+            result.stream().noneMatch(model -> model.deploymentRole() == DeploymentRole.ORCHESTRATOR_CLIENT),
+            "Distributed plugin host must not emit ORCHESTRATOR_CLIENT steps");
+    }
+
     private PipelineStepModel step(String serviceName, boolean sideEffect) {
         return new PipelineStepModel.Builder()
             .serviceName(serviceName)
