@@ -20,9 +20,9 @@ public final class AwsDurableInputDecoderRenderer {
         ClassName.get("jakarta.enterprise.context", "ApplicationScoped");
     private static final ClassName INJECT = ClassName.get("jakarta.inject", "Inject");
     private static final ClassName OBJECT_MAPPER =
-        ClassName.get("com.fasterxml.jackson.databind", "ObjectMapper");
-    private static final ClassName JSON_PROCESSING_EXCEPTION =
-        ClassName.get("com.fasterxml.jackson.core", "JsonProcessingException");
+        ClassName.get("tools.jackson.databind", "ObjectMapper");
+    private static final ClassName JACKSON_EXCEPTION =
+        ClassName.get("tools.jackson.core", "JacksonException");
     private static final ClassName INPUT_DECODER =
         ClassName.get("org.pipelineframework.aws.durable", "AwsDurableInputDecoder");
 
@@ -51,7 +51,7 @@ public final class AwsDurableInputDecoderRenderer {
             .addParameter(String.class, "inputJson")
             .beginControlFlow("try")
             .addStatement("return $L", decoded)
-            .nextControlFlow("catch ($T malformed)", JSON_PROCESSING_EXCEPTION)
+            .nextControlFlow("catch ($T malformed)", JACKSON_EXCEPTION)
             .addStatement("throw new $T($S, malformed)", IllegalArgumentException.class,
                 "AWS Durable pipeline input is not valid JSON for the generated input contract")
             .endControlFlow()

@@ -5,8 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jdk8.Jdk8Module;
+import tools.jackson.databind.DatabindException;
+import tools.jackson.databind.json.JsonMapper;
 import com.squareup.javapoet.ClassName;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
@@ -172,7 +172,7 @@ class CanonicalOptionalPayloadReferenceTransportTest {
             Class<?> grpc = loader.loadClass(binding.get().grpcMapperType().canonicalName());
             var reference = new PayloadReference("test", "bucket", "object.csv", "text/csv", null,
                 null, 7L, null, Map.of(), Optional.empty());
-            var json = new ObjectMapper().registerModule(new Jdk8Module());
+            var json = JsonMapper.builder().build();
             for (Boolean retryValue : new Boolean[] { null, Boolean.TRUE, Boolean.FALSE }) {
                 PayloadReference value = retryValue == null ? null : reference;
                 Object external = dto.getConstructor(String.class, Optional.class, Optional.class)
@@ -205,7 +205,7 @@ class CanonicalOptionalPayloadReferenceTransportTest {
                 assertEquals(value == null, decodedRetry.isAbsent());
                 assertEquals(Optional.ofNullable(retryValue), decodedRetry.asOptional());
             }
-            assertThrows(com.fasterxml.jackson.databind.JsonMappingException.class,
+            assertThrows(DatabindException.class,
                 () -> json.readValue("{\"id\":\"file\",\"contentRef\":null}", dto));
             assertFalse(Files.readString(generated.resolve("example/dto/InputFileDto.java"))
                 .contains("CanonicalFieldValue"), "REST DTO keeps its simple wire type");

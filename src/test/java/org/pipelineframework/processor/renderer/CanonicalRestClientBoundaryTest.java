@@ -227,7 +227,7 @@ class CanonicalRestClientBoundaryTest {
             assertInstanceOf(dto, dispatched);
             assertEquals(input, fromWire.apply(dispatched));
             Object decoder = loader.loadClass("example.orchestrator.service.AwsDurablePipelineInputDecoder").getConstructor().newInstance();
-            inject(decoder, "mapper", new com.fasterxml.jackson.databind.ObjectMapper());
+            inject(decoder, "mapper", tools.jackson.databind.json.JsonMapper.builder().build());
             assertEquals(input, decoder.getClass().getMethod("decode", String.class).invoke(decoder, "{\"id\":\"first\"}"));
         }
     }

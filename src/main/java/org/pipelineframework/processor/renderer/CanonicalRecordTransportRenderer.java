@@ -339,13 +339,13 @@ final class CanonicalRecordTransportRenderer {
     private String dtoAnnotations(PipelineTemplateTypeDefinition.Field field) {
         String module = "org.pipelineframework.config.pipeline.CanonicalFieldJsonModule.";
         if (optionalNonNull(field)) {
-            return "@com.fasterxml.jackson.databind.annotation.JsonDeserialize(using=" + module
+            return "@tools.jackson.databind.annotation.JsonDeserialize(using=" + module
                 + "NonNullOptionalDeserializer.class) "
                 + "@com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_ABSENT) ";
         }
         if (nullable(field)) {
-            return "@com.fasterxml.jackson.databind.annotation.JsonDeserialize(using=" + module + "FieldDeserializer.class) "
-                + "@com.fasterxml.jackson.databind.annotation.JsonSerialize(using=" + module + "FieldSerializer.class) "
+            return "@tools.jackson.databind.annotation.JsonDeserialize(using=" + module + "FieldDeserializer.class) "
+                + "@tools.jackson.databind.annotation.JsonSerialize(using=" + module + "FieldSerializer.class) "
                 + "@com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY) ";
         }
         return "";

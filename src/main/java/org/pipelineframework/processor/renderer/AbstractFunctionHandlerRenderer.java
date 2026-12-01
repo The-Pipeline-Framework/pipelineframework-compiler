@@ -371,7 +371,8 @@ public abstract class AbstractFunctionHandlerRenderer implements PipelineRendere
 
         ClassName httpRequest = ClassName.get("com.google.cloud.functions", "HttpRequest");
         ClassName httpResponse = ClassName.get("com.google.cloud.functions", "HttpResponse");
-        ClassName objectMapper = ClassName.get("com.fasterxml.jackson.databind", "ObjectMapper");
+        ClassName objectMapper = ClassName.get("tools.jackson.databind", "ObjectMapper");
+        ClassName jsonMapper = ClassName.get("tools.jackson.databind.json", "JsonMapper");
 
         // Determine input type for deserialization based on streaming mode
         TypeName deserializeType = streamingInput ? inputEventType : inputDto;
@@ -385,7 +386,7 @@ public abstract class AbstractFunctionHandlerRenderer implements PipelineRendere
             .addParameter(httpRequest, "request")
             .addParameter(httpResponse, "response")
             .addException(Exception.class)
-            .addStatement("$T mapper = new $T()", objectMapper, objectMapper)
+            .addStatement("$T mapper = $T.builder().build()", objectMapper, jsonMapper)
             .beginControlFlow("try")
             .addStatement("$T input = mapper.readValue(request.getReader(), $T.class)", deserializeType, deserializeType)
             .addStatement("$T transportContext = $T.of("

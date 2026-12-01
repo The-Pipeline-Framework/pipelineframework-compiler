@@ -6,8 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import com.fasterxml.jackson.databind.JsonMappingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.DatabindException;
+import tools.jackson.databind.json.JsonMapper;
 import com.squareup.javapoet.ClassName;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
@@ -115,7 +115,7 @@ class CanonicalUnionRestRendererTest {
             var item = loader.loadClass("example.domain.Item").getConstructor(String.class).newInstance("item-7");
             var mapperTo = mapper.getClass().getMethod("toExternal", domain);
             var mapperFrom = mapper.getClass().getMethod("fromExternal", dto);
-            var json = new ObjectMapper();
+            var json = JsonMapper.builder().build();
             for (String variant : List.of("Approved", "Rejected")) {
                 var valueType = loader.loadClass("example.domain." + variant + "Value");
                 var value = valueType.getConstructor(item.getClass(), String.class).newInstance(item, variant);
@@ -133,7 +133,7 @@ class CanonicalUnionRestRendererTest {
                 "{\"discriminator\":\"approved\"}",
                 "{\"discriminator\":\"approved\",\"rejected\":{\"item\":{\"id\":\"x\"},\"reason\":\"no\"}}",
                 "{\"discriminator\":\"approved\",\"approved\":{\"item\":{\"id\":\"x\"},\"state\":\"ok\"},\"rejected\":{\"item\":{\"id\":\"x\"},\"reason\":\"no\"}}")) {
-                assertThrows(JsonMappingException.class, () -> json.readValue(invalid, dto));
+                assertThrows(DatabindException.class, () -> json.readValue(invalid, dto));
             }
         }
     }

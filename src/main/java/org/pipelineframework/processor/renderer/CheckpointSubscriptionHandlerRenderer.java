@@ -31,8 +31,8 @@ public class CheckpointSubscriptionHandlerRenderer {
             "PipelineCheckpointSubscriptionHandler");
         ClassName handlerType = ClassName.get("org.pipelineframework.checkpoint", "CheckpointSubscriptionHandler");
         ClassName pipelineExecutionService = ClassName.get("org.pipelineframework", "PipelineExecutionService");
-        ClassName jsonNode = ClassName.get("com.fasterxml.jackson.databind", "JsonNode");
-        ClassName objectMapper = ClassName.get("com.fasterxml.jackson.databind", "ObjectMapper");
+        ClassName jsonNode = ClassName.get("tools.jackson.databind", "JsonNode");
+        ClassName objectMapper = ClassName.get("tools.jackson.databind", "ObjectMapper");
         ClassName pipelineJson = ClassName.get("org.pipelineframework.config.pipeline", "PipelineJson");
         ClassName runAsyncAcceptedDto = ClassName.get("org.pipelineframework.orchestrator.dto", "RunAsyncAcceptedDto");
         ClassName uni = RuntimeSymbols.UNI;

@@ -23,11 +23,14 @@ import java.util.List;
 import java.util.Optional;
 import java.util.stream.Stream;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jdk8.Jdk8Module;
 import org.pipelineframework.config.pipeline.PipelineYamlConfigLocator;
 import org.pipelineframework.config.template.*;
 import org.pipelineframework.processor.block.BlockDefinitionImporter;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.MapperFeature;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Generates the Java target for a resolved version 3 template.
@@ -37,7 +40,10 @@ import org.pipelineframework.processor.block.BlockDefinitionImporter;
  * renderer owns the other.</p>
  */
 public final class PipelineJavaDomainGenerator {
-    private static final ObjectMapper IDL_MAPPER = new ObjectMapper().registerModule(new Jdk8Module());
+    private static final ObjectMapper IDL_MAPPER = JsonMapper.builder()
+        .disable(MapperFeature.SORT_PROPERTIES_ALPHABETICALLY)
+        .disable(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
+        .build();
     private final PipelineGenerationPlanner planner = new PipelineGenerationPlanner();
 
     /** Command-line entry point used by build integrations. */
@@ -91,7 +97,7 @@ public final class PipelineJavaDomainGenerator {
     private PipelineIdlSnapshot readState(Path statePath) {
         try {
             return IDL_MAPPER.readValue(statePath.toFile(), PipelineIdlSnapshot.class);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Failed to read committed IDL state: " + statePath, e);
         }
     }
