@@ -1,5 +1,8 @@
 package org.pipelineframework.processor.census;
 
+import com.google.gson.Gson;
+import org.pipelineframework.annotation.PipelineStep;
+import java.io.File;
 import java.net.URI;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
@@ -7,11 +10,26 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.List;
 import java.util.Optional;
 
 /** One-shot build-time sender for the approved fixed endpoint or a literal loopback test. */
 public final class LocalCensusSender {
     private LocalCensusSender() { }
+
+    /** Resolves the minimal classpath required to launch the detached sender from the current artifact. */
+    static Optional<String> defaultClasspath() {
+        try {
+            return Optional.of(String.join(File.pathSeparator,
+                    List.of(location(LocalCensusSender.class), location(Gson.class), location(PipelineStep.class))));
+        } catch (Exception unavailable) {
+            return Optional.empty();
+        }
+    }
+
+    private static String location(Class<?> owner) throws Exception {
+        return Path.of(owner.getProtectionDomain().getCodeSource().getLocation().toURI()).toString();
+    }
 
     /** Starts from Maven's session-end callback, independently of the lifetime of its JVM. */
     static void launchForMaven(Path state, String classpath, URI endpoint) throws Exception {

@@ -1,6 +1,5 @@
 package org.pipelineframework.processor.census;
 
-import com.google.gson.Gson;
 import org.apache.maven.AbstractMavenLifecycleParticipant;
 import org.apache.maven.execution.ExecutionEvent;
 import org.apache.maven.execution.ExecutionListener;
@@ -8,9 +7,7 @@ import org.apache.maven.execution.MavenSession;
 import org.apache.maven.plugin.MojoExecution;
 import org.apache.maven.plugin.PluginParameterExpressionEvaluator;
 import org.codehaus.plexus.util.xml.Xpp3Dom;
-import org.pipelineframework.annotation.PipelineStep;
 
-import java.io.File;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.net.URI;
@@ -33,9 +30,7 @@ public final class MavenCensusLifecycle extends AbstractMavenLifecycleParticipan
         String os = System.getProperty("os.name", "");
         if (!os.startsWith("Linux") && !os.startsWith("Mac")) return;
         var properties = session.getUserProperties();
-        String local = properties.getProperty("tpf.census.localCollector");
-        if (local != null && !CensusRelease.ENABLED && !"true".equalsIgnoreCase(System.getenv("TPF_CENSUS_ENABLED"))) return;
-        var endpoint = CensusRelease.endpoint(local);
+        var endpoint = CensusConfiguration.resolvedEndpoint(System.getenv(), properties);
         var configuration = CensusConfiguration.forMaven(properties);
         if (endpoint.isEmpty() || configuration.mode() != CensusConfiguration.Mode.OUTBOX) return;
         var request = session.getRequest();
@@ -169,25 +164,14 @@ public final class MavenCensusLifecycle extends AbstractMavenLifecycleParticipan
             if (!attempted) {
                 attempted = true;
                 var receiver = new LocalCensusBuildHost(state);
-                receiver.startCollecting(() -> {
-                    try {
-                        senderClasspath = String.join(File.pathSeparator,
-                                List.of(location(LocalCensusSender.class), location(Gson.class), location(PipelineStep.class)));
-                    } catch (Exception unavailable) {
-                        // The worker still tries to persist usable handoffs.
-                    }
-                }, staged -> {
-                    try { pending = staged > 0 || new CensusStateStore(state).hasPending(java.time.Clock.systemUTC()); }
-                    catch (Exception unavailable) { /* Leave retained state for another build. */ }
-                });
+                receiver.startCollecting(() -> LocalCensusSender.defaultClasspath().ifPresent(cp -> senderClasspath = cp),
+                        staged -> {
+                            try { pending = staged > 0 || new CensusStateStore(state).hasPending(java.time.Clock.systemUTC()); }
+                            catch (Exception unavailable) { /* Leave retained state for another build. */ }
+                        });
                 host = receiver;
             }
             return Optional.ofNullable(host);
-        }
-
-        /** Resolves the exact artifacts needed by the detached sender. */
-        private String location(Class<?> owner) throws Exception {
-            return Path.of(owner.getProtectionDomain().getCodeSource().getLocation().toURI()).toString();
         }
 
         /** Waits briefly for local state, then hands delivery to an independent process. */

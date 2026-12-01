@@ -522,4 +522,61 @@ class BuildCensusTest {
         }
     }
 
+    /** Approved releases default to report without a Maven extension while preserving all opt-out and CI gates. */
+    @Test void approvedReleaseDefaultsToReportWhileHonouringOptOutAndCi() {
+        var properties = new Properties();
+        properties.setProperty("user.home", temporary.toString());
+        properties.setProperty("os.name", "Linux");
+        var env = Map.of("TPF_CENSUS_STATE_DIR", temporary.resolve("state").toString());
+        assertEquals(CensusConfiguration.Mode.OFF, CensusConfiguration.resolve(Map.of(), env, properties, false, false).mode());
+        assertEquals(CensusConfiguration.Mode.REPORT, CensusConfiguration.resolve(Map.of(), env, properties, false, true).mode());
+        assertEquals(CensusConfiguration.Mode.OFF, CensusConfiguration.resolve(Map.of("tpf.census.enabled", "false"), env, properties, false, true).mode());
+        assertEquals(CensusConfiguration.Mode.OFF, CensusConfiguration.resolve(Map.of(),
+                Map.of("TPF_CENSUS_STATE_DIR", temporary.resolve("state").toString(), "TPF_CENSUS_ENABLED", "false"), properties, false, true).mode());
+        assertEquals(CensusConfiguration.Mode.OFF, CensusConfiguration.resolve(Map.of(),
+                Map.of("TPF_CENSUS_STATE_DIR", temporary.resolve("state").toString(), "TPF_CENSUS_MODE", "off"), properties, false, true).mode());
+        assertEquals(CensusConfiguration.Mode.OFF, CensusConfiguration.resolve(Map.of(),
+                Map.of("TPF_CENSUS_STATE_DIR", temporary.resolve("state").toString(), "CI", "true"), properties, false, true).mode());
+        assertEquals(CensusConfiguration.Mode.REPORT, CensusConfiguration.resolve(Map.of(),
+                Map.of("TPF_CENSUS_STATE_DIR", temporary.resolve("state").toString(), "CI", "true", "TPF_CENSUS_STATE_PERSISTENT", "true"),
+                properties, false, true).mode());
+        var previewOptions = Map.of("tpf.census.mode", "preview", "tpf.census.preview", temporary.resolve("preview.json").toString());
+        assertEquals(CensusConfiguration.Mode.PREVIEW, CensusConfiguration.resolve(previewOptions, env, properties, false, true).mode());
+    }
+
+    /** Default report mode without a host socket stages to the outbox, launches the detached sender, and deduplicates rebuilds. */
+    @Test
+    @org.junit.jupiter.api.condition.EnabledOnOs({org.junit.jupiter.api.condition.OS.LINUX, org.junit.jupiter.api.condition.OS.MAC})
+    void defaultReporterStagesOutboxAndLaunchesDetachedSenderWithoutExtension() throws Exception {
+        var host = host(CensusConfiguration.Mode.REPORT);
+        var state = host.configuration().stateDirectory();
+        var received = new CountDownLatch(1);
+        var requests = new java.util.concurrent.atomic.AtomicInteger();
+        var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/observations", exchange -> {
+            requests.incrementAndGet();
+            try (exchange) {
+                exchange.getRequestBody().readAllBytes();
+                exchange.sendResponseHeaders(204, -1);
+                received.countDown();
+            }
+        });
+        server.start();
+        try (var reporter = new BuildCensusReporter(Clock.systemUTC(),
+                () -> Optional.of(java.net.URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/observations")))) {
+            reporter.submit(host, summary());
+            assertTrue(received.await(5, TimeUnit.SECONDS), "detached sender must deliver without Maven extension");
+            Path stateFile = state.resolve("state.json");
+            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (System.nanoTime() < deadline && !JsonParser.parseString(Files.readString(stateFile))
+                    .getAsJsonObject().getAsJsonObject("pending").isEmpty()) Thread.sleep(20);
+            assertTrue(JsonParser.parseString(Files.readString(stateFile)).getAsJsonObject().getAsJsonObject("pending").isEmpty());
+            reporter.submit(host, summary());
+            Thread.sleep(300);
+            assertEquals(1, requests.get(), "unchanged rebuild in same week must not resend");
+        } finally {
+            server.stop(0);
+        }
+    }
+
 }
