@@ -59,7 +59,8 @@ public final class PolyglotCompiler {
     /** Supported thin foreign host language targets. */
     public enum Target {
         TYPESCRIPT("typescript"),
-        PYTHON("python");
+        PYTHON("python"),
+        PHP("php");
 
         private final String id;
 
@@ -73,13 +74,14 @@ public final class PolyglotCompiler {
 
         public static Target parse(String raw) {
             if (raw == null || raw.isBlank()) {
-                throw new IllegalArgumentException("target must not be blank (expected typescript or python)");
+                throw new IllegalArgumentException("target must not be blank (expected typescript, python, or php)");
             }
             return switch (raw.trim().toLowerCase(Locale.ROOT)) {
                 case "typescript", "ts", "node" -> TYPESCRIPT;
                 case "python", "py" -> PYTHON;
+                case "php" -> PHP;
                 default -> throw new IllegalArgumentException(
-                    "Unsupported polyglot target '" + raw + "' (expected typescript or python)");
+                    "Unsupported polyglot target '" + raw + "' (expected typescript, python, or php)");
             };
         }
     }
@@ -215,6 +217,7 @@ public final class PolyglotCompiler {
         Map<String, String> languageFiles = switch (target) {
             case TYPESCRIPT -> TypeScriptStubRenderer.render(plan);
             case PYTHON -> PythonStubRenderer.render(plan);
+            case PHP -> PhpStubRenderer.render(plan);
         };
         for (Map.Entry<String, String> entry : languageFiles.entrySet()) {
             written.add(writeFile(outputDirectory.resolve(entry.getKey()), entry.getValue()));
@@ -223,10 +226,10 @@ public final class PolyglotCompiler {
         return new CompileResult(template.appName(), contractVersion, catalogFingerprint, target, written);
     }
 
-    /** CLI entrypoint: {@code PolyglotCompiler <typescript|python> <pipeline.yaml> <output-directory>}. */
+    /** CLI entrypoint: {@code PolyglotCompiler <typescript|python|php> <pipeline.yaml> <output-directory>}. */
     public static void main(String[] args) throws IOException {
         if (args.length != 3) {
-            System.err.println("Usage: PolyglotCompiler <typescript|python> <pipeline.yaml> <output-directory>");
+            System.err.println("Usage: PolyglotCompiler <typescript|python|php> <pipeline.yaml> <output-directory>");
             System.exit(2);
             return;
         }
