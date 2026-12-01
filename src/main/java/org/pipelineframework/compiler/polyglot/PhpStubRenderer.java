@@ -1153,7 +1153,12 @@ final class PhpStubRenderer {
                 /** @param resource $conn */
                 private function sendJson($conn, int $status, mixed $obj, bool $close): void
                 {
-                    $payload = TpfJson::encodeCanonical($obj);
+                    $this->sendPreparedJson($conn, $status, TpfJson::encodeCanonical($obj), $close);
+                }
+
+                /** @param resource $conn */
+                private function sendPreparedJson($conn, int $status, string $payload, bool $close): void
+                {
                     $reason = match ($status) {
                         200 => 'OK',
                         400 => 'Bad Request',
@@ -1234,13 +1239,17 @@ final class PhpStubRenderer {
                 /** @return array<string, string> */
                 private static function classifyFailure(\\Throwable $err): array
                 {
+                    $msg = $err->getMessage();
+                    if (json_encode($msg) === false) {
+                        $msg = 'Non-UTF-8 error message';
+                    }
                     if ($err instanceof TpfBusinessRejectionException) {
-                        return ['disposition' => 'BUSINESS_REJECTION', 'code' => $err->errorCode, 'message' => $err->getMessage()];
+                        return ['disposition' => 'BUSINESS_REJECTION', 'code' => $err->errorCode, 'message' => $msg];
                     }
                     if ($err instanceof TpfTransientException) {
-                        return ['disposition' => 'TRANSIENT', 'code' => $err->errorCode, 'message' => $err->getMessage()];
+                        return ['disposition' => 'TRANSIENT', 'code' => $err->errorCode, 'message' => $msg];
                     }
-                    return ['disposition' => 'UNCLASSIFIED', 'code' => 'UNCLASSIFIED', 'message' => $err->getMessage()];
+                    return ['disposition' => 'UNCLASSIFIED', 'code' => 'UNCLASSIFIED', 'message' => $msg];
                 }
 
                 /** @param array<string, mixed> $meta */
@@ -1532,16 +1541,16 @@ final class PhpStubRenderer {
                     sb.append("            $inp = self::decodeNamed('").append(escapePhp(step.inputCanonicalTypeId())).append("', $env['payload'] ?? null);\n");
                     sb.append("            try {\n");
                     sb.append("                $out = $this->handlers->").append(method).append("($inp, $ctx);\n");
-                    sb.append("                $respObj = [\n");
+                    sb.append("                $encodedPayload = TpfJson::encodeCanonical([\n");
                     sb.append("                    'status' => 'OK',\n");
                     sb.append("                    'outputTypeId' => '").append(escapePhp(step.outputCanonicalTypeId())).append("',\n");
                     sb.append("                    'payload' => self::encodeValue(['kind' => 'named', 'id' => '")
                         .append(escapePhp(step.outputCanonicalTypeId())).append("'], $out),\n");
-                    sb.append("                ];\n");
+                    sb.append("                ]);\n");
                     sb.append("            } catch (\\Throwable $err) {\n");
-                    sb.append("                $respObj = array_merge(['status' => 'ERROR'], self::classifyFailure($err));\n");
+                    sb.append("                $encodedPayload = TpfJson::encodeCanonical(array_merge(['status' => 'ERROR'], self::classifyFailure($err)));\n");
                     sb.append("            }\n");
-                    sb.append("            $this->sendJson($conn, 200, $respObj, $closeAfter);\n");
+                    sb.append("            $this->sendPreparedJson($conn, 200, $encodedPayload, $closeAfter);\n");
                     sb.append("            return !$closeAfter;\n");
                 }
                 case "ONE_TO_MANY" -> {
@@ -1614,16 +1623,16 @@ final class PhpStubRenderer {
                     sb.append("                while ($iterInputs->valid()) {\n");
                     sb.append("                    $iterInputs->next();\n");
                     sb.append("                }\n");
-                    sb.append("                $respObj = [\n");
+                    sb.append("                $encodedPayload = TpfJson::encodeCanonical([\n");
                     sb.append("                    'status' => 'OK',\n");
                     sb.append("                    'outputTypeId' => '").append(escapePhp(step.outputCanonicalTypeId())).append("',\n");
                     sb.append("                    'payload' => self::encodeValue(['kind' => 'named', 'id' => '")
                         .append(escapePhp(step.outputCanonicalTypeId())).append("'], $out),\n");
-                    sb.append("                ];\n");
+                    sb.append("                ]);\n");
                     sb.append("            } catch (\\Throwable $err) {\n");
-                    sb.append("                $respObj = array_merge(['status' => 'ERROR'], self::classifyFailure($err));\n");
+                    sb.append("                $encodedPayload = TpfJson::encodeCanonical(array_merge(['status' => 'ERROR'], self::classifyFailure($err)));\n");
                     sb.append("            }\n");
-                    sb.append("            $this->sendJson($conn, 200, $respObj, true);\n");
+                    sb.append("            $this->sendPreparedJson($conn, 200, $encodedPayload, true);\n");
                     sb.append("            return false;\n");
                 }
                 case "MANY_TO_MANY" -> {
