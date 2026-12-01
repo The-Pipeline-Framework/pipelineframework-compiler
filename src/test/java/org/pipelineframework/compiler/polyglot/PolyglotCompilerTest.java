@@ -769,13 +769,31 @@ class PolyglotCompilerTest {
         Path phpOut = temp.resolve("gen_php");
         PolyglotCompiler.compile(PolyglotCompiler.Target.PHP, yaml, phpOut);
 
-        // Verify PHP syntax explicitly with `php -l`
+        // Verify PHP syntax explicitly with bounded `php -l`
         for (String file : List.of("types.php", "host.php")) {
             Process lint = new ProcessBuilder("php", "-l", phpOut.resolve(file).toString())
                 .redirectErrorStream(true)
                 .start();
-            String lintOut = new String(lint.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-            assertEquals(0, lint.waitFor(), "php -l failed on " + file + ":\n" + lintOut);
+            var outputFuture = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                try {
+                    return new String(lint.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+                } catch (IOException ignored) {
+                    return "";
+                }
+            });
+            boolean finished = lint.waitFor(10, java.util.concurrent.TimeUnit.SECONDS);
+            if (!finished) {
+                lint.destroyForcibly();
+                lint.waitFor(2, java.util.concurrent.TimeUnit.SECONDS);
+                String partial = "";
+                try {
+                    partial = outputFuture.get(2, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (Exception ignored) {
+                }
+                fail("php -l timed out on " + file + ":\n" + partial);
+            }
+            String lintOut = outputFuture.get(2, java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals(0, lint.exitValue(), "php -l failed on " + file + ":\n" + lintOut);
         }
 
         Path runner = phpOut.resolve("run_php.php");
@@ -876,20 +894,104 @@ class PolyglotCompilerTest {
         runLiveHostVerification(List.of("php", runner.toString()), phpOut);
     }
 
+    @Test
+    void phpCompilerRejectsCaseInsensitiveConnectorMethodCollisions(@TempDir Path temp) throws Exception {
+        Path yaml = temp.resolve("colliding-ops.yaml");
+        Files.writeString(yaml, """
+            version: 3
+            appName: CollisionCheck
+            basePackage: com.example.collision
+            transport: LOCAL
+            platform: COMPUTE
+            types:
+              Req:
+                fields:
+                  - name: id
+                    type: string
+              Res:
+                fields:
+                  - name: value
+                    type: string
+            connectors:
+              ledger-conn:
+                provider: polyglot.connector
+                version: 1
+            steps:
+              - name: First Lookup
+                kind: query
+                operation: ledger.lookup
+                using: ledger-conn
+                input: Req
+                output: Res
+              - name: Second Lookup
+                kind: query
+                operation: ledgerlookup
+                using: ledger-conn
+                input: Res
+                output: Req
+            """);
+        IllegalArgumentException ex = assertThrows(
+            IllegalArgumentException.class,
+            () -> PolyglotCompiler.compile(PolyglotCompiler.Target.PHP, yaml, temp.resolve("out"))
+        );
+        assertTrue(ex.getMessage().contains("ConnectorHandlers method name collision"), ex.getMessage());
+    }
+
+    @Test
+    void phpCompilerRejectsCanonicalTypeCollidingWithGeneratedSupportClass(@TempDir Path temp) throws Exception {
+        Path yaml = temp.resolve("colliding-host-type.yaml");
+        Files.writeString(yaml, """
+            version: 3
+            appName: HostTypeCheck
+            basePackage: com.example.hosttype
+            transport: LOCAL
+            platform: COMPUTE
+            types:
+              Host:
+                fields:
+                  - name: name
+                    type: string
+            steps:
+              - name: Echo Host
+                cardinality: ONE_TO_ONE
+                input: Host
+                output: Host
+            """);
+        IllegalArgumentException ex = assertThrows(
+            IllegalArgumentException.class,
+            () -> PolyglotCompiler.compile(PolyglotCompiler.Target.PHP, yaml, temp.resolve("out"))
+        );
+        assertTrue(ex.getMessage().contains("generated TPF PHP support class"), ex.getMessage());
+    }
+
     private static boolean isPhp82Available() {
+        Process proc = null;
         try {
-            Process proc = new ProcessBuilder("php", "-r", "echo (PHP_VERSION_ID >= 80200 && PHP_INT_SIZE === 8) ? 'OK' : 'NO';")
+            proc = new ProcessBuilder("php", "-r", "exit((PHP_VERSION_ID >= 80200 && PHP_INT_SIZE === 8) ? 0 : 1);")
                 .redirectErrorStream(true)
                 .start();
+            Process started = proc;
+            var outputFuture = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                try {
+                    return new String(started.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+                } catch (IOException ignored) {
+                    return "";
+                }
+            });
             boolean finished = proc.waitFor(5, java.util.concurrent.TimeUnit.SECONDS);
             if (!finished) {
                 proc.destroyForcibly();
+                proc.waitFor(2, java.util.concurrent.TimeUnit.SECONDS);
                 return false;
             }
-            String out = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
-            return proc.exitValue() == 0 && "OK".equals(out);
+            outputFuture.get(2, java.util.concurrent.TimeUnit.SECONDS);
+            return proc.exitValue() == 0;
         } catch (Exception ignored) {
             return false;
+        } finally {
+            if (proc != null && proc.isAlive()) {
+                proc.destroyForcibly();
+            }
         }
     }
 

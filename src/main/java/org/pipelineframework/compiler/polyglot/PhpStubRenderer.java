@@ -37,15 +37,114 @@ final class PhpStubRenderer {
         "throw", "trait", "true", "try", "unset", "use", "var", "void", "while", "xor", "yield"
     );
 
+    private static final Set<String> PHP_GENERATED_SUPPORT_CLASSES = Set.of(
+        "host",
+        "tpfunset",
+        "functioncontext",
+        "tpfbusinessrejectionexception",
+        "tpftransientexception",
+        "functionhandlers",
+        "queryconnectorcontext",
+        "commanddispatchidentity",
+        "commandconnectorcontext",
+        "commandreconcilecontext",
+        "connectorhandlers",
+        "tpfrawnumber",
+        "tpfjsonobject",
+        "tpfjson"
+    );
+
     private PhpStubRenderer() {
     }
 
     static Map<String, String> render(CompiledPlan plan) {
+        validatePhpIdentifiers(plan);
         String namespace = phpNamespace(plan.pipelineId());
         Map<String, String> files = new LinkedHashMap<>();
         files.put("types.php", renderTypes(plan, namespace));
         files.put("host.php", renderHost(plan, namespace));
         return files;
+    }
+
+    private static void validatePhpIdentifiers(CompiledPlan plan) {
+        Map<String, String> seenClasses = new LinkedHashMap<>();
+        for (PipelineTemplateTypeDefinition def : plan.typeModel().definitions().values()) {
+            if (def instanceof PipelineTemplateTypeDefinition.RecordType
+                || def instanceof PipelineTemplateTypeDefinition.UnionType) {
+                registerPhpClassName(seenClasses, def.name(), "canonical type '" + def.name() + "'");
+            }
+            if (def instanceof PipelineTemplateTypeDefinition.UnionType union) {
+                for (String variantName : union.variants().keySet()) {
+                    String variantClass = union.name() + "_" + toPascal(variantName);
+                    registerPhpClassName(
+                        seenClasses,
+                        variantClass,
+                        "union variant '" + union.name() + "." + variantName + "'"
+                    );
+                }
+            }
+        }
+
+        Map<String, String> seenFnMethods = new LinkedHashMap<>();
+        for (CompiledStep step : plan.steps()) {
+            if (step.host() != StepHost.FOREIGN_FUNCTION) {
+                continue;
+            }
+            String method = PolyglotCompiler.toCamelCase(step.authoredName());
+            String key = method.toLowerCase(Locale.ROOT);
+            String previous = seenFnMethods.putIfAbsent(key, step.stepId() + " -> " + method);
+            if (previous != null) {
+                throw new IllegalArgumentException(
+                    "PHP FunctionHandlers method name collision (case-insensitive): "
+                        + previous + " collides with " + step.stepId() + " -> " + method
+                );
+            }
+        }
+
+        Map<String, String> seenConnectorMethods = new LinkedHashMap<>();
+        for (CompiledConnectorOperation q : plan.polyglotQueries()) {
+            String method = "query" + toPascal(q.operationId());
+            registerPhpMethodName(seenConnectorMethods, method, "query '" + q.operationId() + "'");
+        }
+        for (CompiledConnectorOperation c : plan.polyglotCommands()) {
+            String base = toPascal(c.operationId());
+            registerPhpMethodName(seenConnectorMethods, "dispatch" + base, "command dispatch '" + c.operationId() + "'");
+            if (c.reconciliationSupported()) {
+                registerPhpMethodName(seenConnectorMethods, "reconcile" + base, "command reconcile '" + c.operationId() + "'");
+            }
+        }
+    }
+
+    private static void registerPhpClassName(Map<String, String> seen, String className, String source) {
+        String key = className.toLowerCase(Locale.ROOT);
+        if (PHP_RESERVED_CLASS_NAMES.contains(key)) {
+            throw new IllegalArgumentException(
+                "PHP target cannot emit " + source + " because '" + className + "' is a reserved PHP keyword"
+            );
+        }
+        if (PHP_GENERATED_SUPPORT_CLASSES.contains(key)) {
+            throw new IllegalArgumentException(
+                "PHP target cannot emit " + source + " because '" + className
+                    + "' collides case-insensitively with a generated TPF PHP support class"
+            );
+        }
+        String previous = seen.putIfAbsent(key, source + " -> " + className);
+        if (previous != null) {
+            throw new IllegalArgumentException(
+                "PHP class name collision (case-insensitive): " + previous + " collides with " + source + " -> " + className
+            );
+        }
+    }
+
+    private static void registerPhpMethodName(Map<String, String> seen, String methodName, String source) {
+        String key = methodName.toLowerCase(Locale.ROOT);
+        String previous = seen.putIfAbsent(key, source + " -> " + methodName);
+        if (previous != null) {
+            throw new IllegalArgumentException(
+                "PHP ConnectorHandlers method name collision (case-insensitive): "
+                    + previous + " collides with " + source + " -> " + methodName
+            );
+        }
     }
 
     static String phpNamespace(String pipelineId) {
@@ -610,7 +709,9 @@ final class PhpStubRenderer {
         sb.append("{\n");
         sb.append("    private const STREAMING_BODY_DIGEST_SENTINEL = 'STREAMING-NDJSON-V1';\n");
         sb.append("    private const DECIMAL_RE = '/^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$/';\n");
-        sb.append("    private const INT_RE = '/^-?(?:0|[1-9]\\d*)$/';\n\n");
+        sb.append("    private const INT_RE = '/^-?(?:0|[1-9]\\d*)$/';\n");
+        sb.append("    private const INT32_MIN = -2147483648;\n");
+        sb.append("    private const INT32_MAX = 2147483647;\n\n");
 
         sb.append("    /** @var array<string, array<string, mixed>> */\n");
         sb.append("    private const TYPE_CATALOG = [\n");
@@ -736,15 +837,19 @@ final class PhpStubRenderer {
                                     $fiber = new \\Fiber(function () use ($conn): void {
                                         $this->handleConnection($conn);
                                     });
-                                    $signal = $fiber->start();
-                                    if ($fiber->isTerminated()) {
+                                    try {
+                                        $signal = $fiber->start();
+                                        if ($fiber->isTerminated()) {
+                                            @fclose($conn);
+                                        } else {
+                                            $tasks[$id] = [
+                                                'fiber' => $fiber,
+                                                'conn' => $conn,
+                                                'wait' => is_array($signal) ? ($signal['wait'] ?? 'read') : 'read',
+                                            ];
+                                        }
+                                    } catch (\\Throwable) {
                                         @fclose($conn);
-                                    } else {
-                                        $tasks[$id] = [
-                                            'fiber' => $fiber,
-                                            'conn' => $conn,
-                                            'wait' => is_array($signal) ? ($signal['wait'] ?? 'read') : 'read',
-                                        ];
                                     }
                                 }
                             }
@@ -847,12 +952,15 @@ final class PhpStubRenderer {
                     while (true) {
                         $idx = strpos($buf, $delim);
                         if ($idx !== false) {
+                            if ($idx > $maxBytes) {
+                                throw new \\LengthException('Header or line exceeded maximum bytes');
+                            }
                             $out = substr($buf, 0, $idx);
                             $buf = substr($buf, $idx + strlen($delim));
                             return $out;
                         }
                         if (strlen($buf) > $maxBytes) {
-                            throw new \\RuntimeException('Header or line exceeded maximum bytes');
+                            throw new \\LengthException('Header or line exceeded maximum bytes');
                         }
                         if (!$this->readMore($conn, $buf)) {
                             return null;
@@ -885,14 +993,17 @@ final class PhpStubRenderer {
                         while (true) {
                             $sizeLine = $this->readUntil($conn, $buf, "\\r\\n", 1024);
                             if ($sizeLine === null) {
-                                break;
+                                throw new \\RuntimeException('Unexpected EOF before chunked body terminator');
                             }
                             $size = (int) hexdec(trim(explode(';', $sizeLine, 2)[0]));
                             if ($size === 0) {
                                 // Drain optional trailers until empty CRLF
                                 while (true) {
                                     $trailer = $this->readUntil($conn, $buf, "\\r\\n", 4096);
-                                    if ($trailer === null || $trailer === '') {
+                                    if ($trailer === null) {
+                                        throw new \\RuntimeException('Unexpected EOF before chunked trailer terminator');
+                                    }
+                                    if ($trailer === '') {
                                         break;
                                     }
                                 }
@@ -906,7 +1017,9 @@ final class PhpStubRenderer {
                                 throw new \\RuntimeException('Unexpected EOF inside chunked body');
                             }
                             $body .= $chunk;
-                            $this->readExact($conn, $buf, 2); // trailing CRLF
+                            if ($this->readExact($conn, $buf, 2) === null) {
+                                throw new \\RuntimeException('Unexpected EOF before chunk CRLF');
+                            }
                         }
                         return $body;
                     }
@@ -962,12 +1075,21 @@ final class PhpStubRenderer {
                                 $buf = substr($buf, $take);
                                 $remaining -= $take;
                                 while (($nl = strpos($lineBuf, "\\n")) !== false) {
+                                    if ($nl > $this->maxBodyBytes) {
+                                        throw new \\LengthException('NDJSON frame exceeds maxBodyBytes');
+                                    }
                                     $line = rtrim(substr($lineBuf, 0, $nl), "\\r");
                                     $lineBuf = substr($lineBuf, $nl + 1);
                                     yield $line;
                                 }
+                                if (strlen($lineBuf) > $this->maxBodyBytes) {
+                                    throw new \\LengthException('NDJSON frame exceeds maxBodyBytes');
+                                }
                             }
                             $this->readExact($conn, $buf, 2); // chunk trailing CRLF
+                        }
+                        if (strlen($lineBuf) > $this->maxBodyBytes) {
+                            throw new \\LengthException('NDJSON frame exceeds maxBodyBytes');
                         }
                         if (trim($lineBuf) !== '') {
                             yield rtrim($lineBuf, "\\r");
@@ -985,10 +1107,19 @@ final class PhpStubRenderer {
                         $buf = substr($buf, $take);
                         $remaining -= $take;
                         while (($nl = strpos($lineBuf, "\\n")) !== false) {
+                            if ($nl > $this->maxBodyBytes) {
+                                throw new \\LengthException('NDJSON frame exceeds maxBodyBytes');
+                            }
                             $line = rtrim(substr($lineBuf, 0, $nl), "\\r");
                             $lineBuf = substr($lineBuf, $nl + 1);
                             yield $line;
                         }
+                        if (strlen($lineBuf) > $this->maxBodyBytes) {
+                            throw new \\LengthException('NDJSON frame exceeds maxBodyBytes');
+                        }
+                    }
+                    if (strlen($lineBuf) > $this->maxBodyBytes) {
+                        throw new \\LengthException('NDJSON frame exceeds maxBodyBytes');
                     }
                     if (trim($lineBuf) !== '') {
                         yield rtrim($lineBuf, "\\r");
@@ -1096,7 +1227,7 @@ final class PhpStubRenderer {
                             }
                         }
                     }
-                    $this->seenNonces[$nonce] = $now + $this->signatureToleranceSeconds;
+                    $this->seenNonces[$nonce] = $tsFloat + $this->signatureToleranceSeconds;
                     return true;
                 }
 
@@ -1194,18 +1325,23 @@ final class PhpStubRenderer {
                     }
                     if ($scalarId === 'int32' || $scalarId === 'int64') {
                         if (is_int($raw)) {
-                            return $raw;
+                            $parsed = $raw;
+                        } else {
+                            $str = $raw instanceof TpfRawNumber ? $raw->raw : (string) $raw;
+                            if (!preg_match(self::INT_RE, $str)) {
+                                throw new \\InvalidArgumentException('Invalid canonical integer: ' . $str);
+                            }
+                            if ($str === '-9223372036854775808') {
+                                $parsed = PHP_INT_MIN;
+                            } else {
+                                $parsed = filter_var($str, FILTER_VALIDATE_INT);
+                                if ($parsed === false) {
+                                    throw new \\OverflowException('Integer out of signed 64-bit range: ' . $str);
+                                }
+                            }
                         }
-                        $str = $raw instanceof TpfRawNumber ? $raw->raw : (string) $raw;
-                        if (!preg_match(self::INT_RE, $str)) {
-                            throw new \\InvalidArgumentException('Invalid canonical integer: ' . $str);
-                        }
-                        if ($str === '-9223372036854775808') {
-                            return PHP_INT_MIN;
-                        }
-                        $parsed = filter_var($str, FILTER_VALIDATE_INT);
-                        if ($parsed === false) {
-                            throw new \\OverflowException('Integer out of signed 64-bit range: ' . $str);
+                        if ($scalarId === 'int32' && ($parsed < self::INT32_MIN || $parsed > self::INT32_MAX)) {
+                            throw new \\OverflowException('Integer out of signed 32-bit range: ' . $parsed);
                         }
                         return $parsed;
                     }
@@ -1322,7 +1458,11 @@ final class PhpStubRenderer {
                         return new TpfRawNumber($str);
                     }
                     if ($scalarId === 'int32' || $scalarId === 'int64') {
-                        return (int) $value;
+                        $intVal = (int) $value;
+                        if ($scalarId === 'int32' && ($intVal < self::INT32_MIN || $intVal > self::INT32_MAX)) {
+                            throw new \\OverflowException('Integer out of signed 32-bit range: ' . $intVal);
+                        }
+                        return $intVal;
                     }
                     if ($scalarId === 'payload_ref' && is_array($value)) {
                         return new TpfJsonObject($value);
@@ -1392,15 +1532,16 @@ final class PhpStubRenderer {
                     sb.append("            $inp = self::decodeNamed('").append(escapePhp(step.inputCanonicalTypeId())).append("', $env['payload'] ?? null);\n");
                     sb.append("            try {\n");
                     sb.append("                $out = $this->handlers->").append(method).append("($inp, $ctx);\n");
-                    sb.append("                $this->sendJson($conn, 200, [\n");
+                    sb.append("                $respObj = [\n");
                     sb.append("                    'status' => 'OK',\n");
                     sb.append("                    'outputTypeId' => '").append(escapePhp(step.outputCanonicalTypeId())).append("',\n");
                     sb.append("                    'payload' => self::encodeValue(['kind' => 'named', 'id' => '")
                         .append(escapePhp(step.outputCanonicalTypeId())).append("'], $out),\n");
-                    sb.append("                ], $closeAfter);\n");
+                    sb.append("                ];\n");
                     sb.append("            } catch (\\Throwable $err) {\n");
-                    sb.append("                $this->sendJson($conn, 200, array_merge(['status' => 'ERROR'], self::classifyFailure($err)), $closeAfter);\n");
+                    sb.append("                $respObj = array_merge(['status' => 'ERROR'], self::classifyFailure($err));\n");
                     sb.append("            }\n");
+                    sb.append("            $this->sendJson($conn, 200, $respObj, $closeAfter);\n");
                     sb.append("            return !$closeAfter;\n");
                 }
                 case "ONE_TO_MANY" -> {
@@ -1470,15 +1611,19 @@ final class PhpStubRenderer {
                     sb.append("            })();\n");
                     sb.append("            try {\n");
                     sb.append("                $out = $this->handlers->").append(method).append("($iterInputs, $ctx);\n");
-                    sb.append("                $this->sendJson($conn, 200, [\n");
+                    sb.append("                while ($iterInputs->valid()) {\n");
+                    sb.append("                    $iterInputs->next();\n");
+                    sb.append("                }\n");
+                    sb.append("                $respObj = [\n");
                     sb.append("                    'status' => 'OK',\n");
                     sb.append("                    'outputTypeId' => '").append(escapePhp(step.outputCanonicalTypeId())).append("',\n");
                     sb.append("                    'payload' => self::encodeValue(['kind' => 'named', 'id' => '")
                         .append(escapePhp(step.outputCanonicalTypeId())).append("'], $out),\n");
-                    sb.append("                ], true);\n");
+                    sb.append("                ];\n");
                     sb.append("            } catch (\\Throwable $err) {\n");
-                    sb.append("                $this->sendJson($conn, 200, array_merge(['status' => 'ERROR'], self::classifyFailure($err)), true);\n");
+                    sb.append("                $respObj = array_merge(['status' => 'ERROR'], self::classifyFailure($err));\n");
                     sb.append("            }\n");
+                    sb.append("            $this->sendJson($conn, 200, $respObj, true);\n");
                     sb.append("            return false;\n");
                 }
                 case "MANY_TO_MANY" -> {
@@ -1523,6 +1668,9 @@ final class PhpStubRenderer {
                         .append(escapePhp(step.outputCanonicalTypeId())).append("'], $item),\n");
                     sb.append("                    ]);\n");
                     sb.append("                }\n");
+                    sb.append("                while ($iterInputs->valid()) {\n");
+                    sb.append("                    $iterInputs->next();\n");
+                    sb.append("                }\n");
                     sb.append("                $this->writeNdjsonChunk($conn, ['event' => 'complete', 'itemCount' => $itemCount]);\n");
                     sb.append("            } catch (\\Throwable $err) {\n");
                     sb.append("                $this->writeNdjsonChunk($conn, array_merge(['event' => 'error'], self::classifyFailure($err)));\n");
@@ -1538,7 +1686,12 @@ final class PhpStubRenderer {
 
         if (hasConnectors) {
             sb.append("        if ($path === '/tpf/connector/auth/challenge') {\n");
-            sb.append("            $body = $this->readBody($conn, $buf, $headers);\n");
+            sb.append("            try {\n");
+            sb.append("                $body = $this->readBody($conn, $buf, $headers);\n");
+            sb.append("            } catch (\\LengthException) {\n");
+            sb.append("                $this->sendJson($conn, 413, ['status' => 'ERROR', 'code' => 'PAYLOAD_TOO_LARGE'], true);\n");
+            sb.append("                return false;\n");
+            sb.append("            }\n");
             sb.append("            if (!$this->verifyHmac($headers, 'POST', $path, $body)) {\n");
             sb.append("                $this->sendJson($conn, 401, ['status' => 'ERROR', 'code' => 'unauthorized'], $closeAfter);\n");
             sb.append("                return !$closeAfter;\n");
@@ -1559,7 +1712,12 @@ final class PhpStubRenderer {
         for (CompiledConnectorOperation q : plan.polyglotQueries()) {
             String method = "query" + toPascal(q.operationId());
             sb.append("        if ($path === '").append(escapePhp(q.dispatchPath())).append("') {\n");
-            sb.append("            $body = $this->readBody($conn, $buf, $headers);\n");
+            sb.append("            try {\n");
+            sb.append("                $body = $this->readBody($conn, $buf, $headers);\n");
+            sb.append("            } catch (\\LengthException) {\n");
+            sb.append("                $this->sendJson($conn, 413, ['status' => 'ERROR', 'code' => 'PAYLOAD_TOO_LARGE'], true);\n");
+            sb.append("                return false;\n");
+            sb.append("            }\n");
             sb.append("            if (!$this->verifyHmac($headers, 'POST', $path, $body)) {\n");
             sb.append("                $this->sendJson($conn, 401, ['outcome' => 'AUTH_REQUIRED', 'code' => 'unauthorized'], $closeAfter);\n");
             sb.append("                return !$closeAfter;\n");
@@ -1582,7 +1740,12 @@ final class PhpStubRenderer {
         for (CompiledConnectorOperation c : plan.polyglotCommands()) {
             String base = toPascal(c.operationId());
             sb.append("        if ($path === '").append(escapePhp(c.dispatchPath())).append("') {\n");
-            sb.append("            $body = $this->readBody($conn, $buf, $headers);\n");
+            sb.append("            try {\n");
+            sb.append("                $body = $this->readBody($conn, $buf, $headers);\n");
+            sb.append("            } catch (\\LengthException) {\n");
+            sb.append("                $this->sendJson($conn, 413, ['status' => 'ERROR', 'code' => 'PAYLOAD_TOO_LARGE'], true);\n");
+            sb.append("                return false;\n");
+            sb.append("            }\n");
             sb.append("            if (!$this->verifyHmac($headers, 'POST', $path, $body)) {\n");
             sb.append("                $this->sendJson($conn, 401, ['outcome' => 'TERMINAL_FAILURE', 'code' => 'unauthorized'], $closeAfter);\n");
             sb.append("                return !$closeAfter;\n");
@@ -1609,7 +1772,12 @@ final class PhpStubRenderer {
             sb.append("        }\n");
             if (c.reconciliationSupported() && c.reconcilePath().isPresent()) {
                 sb.append("        if ($path === '").append(escapePhp(c.reconcilePath().orElseThrow())).append("') {\n");
-                sb.append("            $body = $this->readBody($conn, $buf, $headers);\n");
+                sb.append("            try {\n");
+                sb.append("                $body = $this->readBody($conn, $buf, $headers);\n");
+                sb.append("            } catch (\\LengthException) {\n");
+                sb.append("                $this->sendJson($conn, 413, ['status' => 'ERROR', 'code' => 'PAYLOAD_TOO_LARGE'], true);\n");
+                sb.append("                return false;\n");
+                sb.append("            }\n");
                 sb.append("            if (!$this->verifyHmac($headers, 'POST', $path, $body)) {\n");
                 sb.append("                $this->sendJson($conn, 401, ['outcome' => 'UNRESOLVED', 'code' => 'unauthorized'], $closeAfter);\n");
                 sb.append("                return !$closeAfter;\n");
