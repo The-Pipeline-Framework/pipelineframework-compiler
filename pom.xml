@@ -4,7 +4,7 @@
 
     <groupId>org.pipelineframework</groupId>
     <artifactId>pipelineframework-compiler</artifactId>
-    <version>26.11.3</version>
+    <version>26.11.4</version>
     <packaging>jar</packaging>
 
     <name>The Pipeline Framework Compiler</name>
