@@ -265,6 +265,7 @@
                     <systemPropertyVariables>
                         <tpf.census.enabled>false</tpf.census.enabled>
                         <compiler.project.basedir>${project.basedir}</compiler.project.basedir>
+                        <compiler.maven.repo.local>${settings.localRepository}</compiler.maven.repo.local>
                     </systemPropertyVariables>
                 </configuration>
             </plugin>

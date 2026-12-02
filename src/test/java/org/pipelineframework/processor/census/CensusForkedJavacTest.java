@@ -392,7 +392,7 @@ public class CensusForkedJavacTest {
     private void runCiMaven(Path pom, Path state, List<String> options, boolean retained, String name) throws Exception {
         Path compilerRoot = Path.of(System.getProperty("compiler.project.basedir"));
         var command = new ArrayList<>(List.of(compilerRoot.resolve("mvnw").toString(), "-o", "-B", "-f", pom.toString(),
-                "-Dmaven.repo.local=" + compilerRoot.resolve(".m2/repository")));
+                "-Dmaven.repo.local=" + mavenLocalRepository(compilerRoot)));
         command.addAll(options);
         command.add("compile");
         Path log = root.resolve(name + ".log");
@@ -515,7 +515,7 @@ public class CensusForkedJavacTest {
         Path timing = project.resolve("processor-timing");
         Path log = project.resolve("maven-" + state.getFileName() + ".log");
         var command = List.of(compilerRoot.resolve("mvnw").toString(), "-o", "-B", "-f", pom.toString(),
-                "-Dmaven.repo.local=" + compilerRoot.resolve(".m2/repository"),
+                "-Dmaven.repo.local=" + mavenLocalRepository(compilerRoot),
                 "-Dtpf.census.localCollector=" + endpoint, "compile");
         var builder = new ProcessBuilder(command).directory(compilerRoot.toFile())
                 .redirectErrorStream(true).redirectOutput(log.toFile());
@@ -595,7 +595,7 @@ public class CensusForkedJavacTest {
         Path timing = project.resolve("processor-timing");
         Path log = project.resolve("maven.log");
         var command = new ArrayList<>(List.of(compilerRoot.resolve("mvnw").toString(), "-o", "-B", "-f", pom.toString(),
-                "-Dmaven.repo.local=" + compilerRoot.resolve(".m2/repository")));
+                "-Dmaven.repo.local=" + mavenLocalRepository(compilerRoot)));
         command.addAll(mavenOptions);
         command.add("compile");
         var builder = new ProcessBuilder(command)
@@ -737,5 +737,14 @@ public class CensusForkedJavacTest {
         var sorted = new ArrayList<>(values);
         Collections.sort(sorted);
         return sorted.get((int) Math.ceil(quantile * sorted.size()) - 1) / 1_000_000.0;
+    }
+
+    /** Resolves the active Maven local repository passed by Surefire, falling back to the isolated repo. */
+    private Path mavenLocalRepository(Path compilerRoot) {
+        return Optional.ofNullable(System.getProperty("compiler.maven.repo.local"))
+                .map(String::trim)
+                .filter(path -> !path.isEmpty())
+                .map(Path::of)
+                .orElseGet(() -> compilerRoot.resolve(".m2/repository"));
     }
 }
