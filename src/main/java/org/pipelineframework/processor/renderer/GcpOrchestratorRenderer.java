@@ -200,6 +200,7 @@ public class GcpOrchestratorRenderer extends AbstractOrchestratorFunctionHandler
         ClassName list = ClassName.get(List.class);
         ClassName objectMapper = ClassName.get("tools.jackson.databind", "ObjectMapper");
         ClassName jsonMapper = ClassName.get("tools.jackson.databind.json", "JsonMapper");
+        ClassName deserializationFeature = ClassName.get("tools.jackson.databind", "DeserializationFeature");
         ClassName duration = ClassName.get("java.time", "Duration");
 
         return MethodSpec.methodBuilder("service")
@@ -209,7 +210,7 @@ public class GcpOrchestratorRenderer extends AbstractOrchestratorFunctionHandler
             .addParameter(HTTP_REQUEST, "request")
             .addParameter(HTTP_RESPONSE, "response")
             .addException(Exception.class)
-            .addStatement("$T mapper = $T.builder().build()", objectMapper, jsonMapper)
+            .addStatement("$T mapper = $T.builder().enable($T.FAIL_ON_UNKNOWN_PROPERTIES).build()", objectMapper, jsonMapper, deserializationFeature)
             .addStatement("$T envelope = mapper.readValue(request.getReader(), $T.class)", runAsyncRequestType, runAsyncRequestType)
             .addStatement("$T executionInput", Object.class)
             .beginControlFlow("if (envelope != null && envelope.inputBatch != null && !envelope.inputBatch.isEmpty())")
