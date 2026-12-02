@@ -520,6 +520,9 @@ public class CensusForkedJavacTest {
         var builder = new ProcessBuilder(command).directory(compilerRoot.toFile())
                 .redirectErrorStream(true).redirectOutput(log.toFile());
         builder.environment().remove("TPF_CENSUS_ENABLED");
+        builder.environment().remove("TPF_CENSUS_MODE");
+        builder.environment().remove("TPF_CENSUS_PREVIEW");
+        builder.environment().remove("TPF_CENSUS_HOST_SOCKET");
         builder.environment().remove("TPF_CENSUS_STATE_PERSISTENT");
         builder.environment().remove("GITHUB_ACTIONS");
         builder.environment().remove("CI");

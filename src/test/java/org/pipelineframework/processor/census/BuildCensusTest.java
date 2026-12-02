@@ -527,21 +527,49 @@ class BuildCensusTest {
         var properties = new Properties();
         properties.setProperty("user.home", temporary.toString());
         properties.setProperty("os.name", "Linux");
-        var env = Map.of("TPF_CENSUS_STATE_DIR", temporary.resolve("state").toString());
-        assertEquals(CensusConfiguration.Mode.OFF, CensusConfiguration.resolve(Map.of(), env, properties, false, false).mode());
-        assertEquals(CensusConfiguration.Mode.REPORT, CensusConfiguration.resolve(Map.of(), env, properties, false, true).mode());
-        assertEquals(CensusConfiguration.Mode.OFF, CensusConfiguration.resolve(Map.of("tpf.census.enabled", "false"), env, properties, false, true).mode());
+        String stateDir = temporary.resolve("state").toString();
+        var persistentEnv = Map.of("TPF_CENSUS_STATE_DIR", stateDir, "TPF_CENSUS_STATE_PERSISTENT", "true");
+        assertEquals(CensusConfiguration.Mode.OFF, CensusConfiguration.resolve(Map.of(), persistentEnv, properties, false, false).mode());
+        assertEquals(CensusConfiguration.Mode.REPORT, CensusConfiguration.resolve(Map.of(), persistentEnv, properties, false, true).mode());
+        assertEquals(CensusConfiguration.Mode.OFF, CensusConfiguration.resolve(Map.of("tpf.census.enabled", "false"), persistentEnv, properties, false, true).mode());
         assertEquals(CensusConfiguration.Mode.OFF, CensusConfiguration.resolve(Map.of(),
-                Map.of("TPF_CENSUS_STATE_DIR", temporary.resolve("state").toString(), "TPF_CENSUS_ENABLED", "false"), properties, false, true).mode());
+                Map.of("TPF_CENSUS_STATE_DIR", stateDir, "TPF_CENSUS_STATE_PERSISTENT", "true", "TPF_CENSUS_ENABLED", "false"),
+                properties, false, true).mode());
         assertEquals(CensusConfiguration.Mode.OFF, CensusConfiguration.resolve(Map.of(),
-                Map.of("TPF_CENSUS_STATE_DIR", temporary.resolve("state").toString(), "TPF_CENSUS_MODE", "off"), properties, false, true).mode());
+                Map.of("TPF_CENSUS_STATE_DIR", stateDir, "TPF_CENSUS_STATE_PERSISTENT", "true", "TPF_CENSUS_MODE", "off"),
+                properties, false, true).mode());
         assertEquals(CensusConfiguration.Mode.OFF, CensusConfiguration.resolve(Map.of(),
-                Map.of("TPF_CENSUS_STATE_DIR", temporary.resolve("state").toString(), "CI", "true"), properties, false, true).mode());
+                Map.of("TPF_CENSUS_STATE_DIR", stateDir, "CI", "true"), properties, false, true).mode());
         assertEquals(CensusConfiguration.Mode.REPORT, CensusConfiguration.resolve(Map.of(),
-                Map.of("TPF_CENSUS_STATE_DIR", temporary.resolve("state").toString(), "CI", "true", "TPF_CENSUS_STATE_PERSISTENT", "true"),
+                Map.of("TPF_CENSUS_STATE_DIR", stateDir, "CI", "true", "TPF_CENSUS_STATE_PERSISTENT", "true"),
                 properties, false, true).mode());
         var previewOptions = Map.of("tpf.census.mode", "preview", "tpf.census.preview", temporary.resolve("preview.json").toString());
-        assertEquals(CensusConfiguration.Mode.PREVIEW, CensusConfiguration.resolve(previewOptions, env, properties, false, true).mode());
+        assertEquals(CensusConfiguration.Mode.PREVIEW, CensusConfiguration.resolve(previewOptions, persistentEnv, properties, false, true).mode());
+    }
+
+    /** Fallback drain skips immediately without sending when sender.lock is already held. */
+    @Test void exclusiveDrainSkipsWhenSenderLockIsHeld() throws Exception {
+        var host = host(CensusConfiguration.Mode.OUTBOX);
+        var state = host.configuration().stateDirectory();
+        var store = new CensusStateStore(state);
+        assertEquals("queued", store.observe(host, summary(), Clock.systemUTC(), ignored -> fail("Staging sent a request")).reason());
+        var requests = new java.util.concurrent.atomic.AtomicInteger();
+        var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/observations", exchange -> {
+            requests.incrementAndGet();
+            try (exchange) { exchange.sendResponseHeaders(204, -1); }
+        });
+        server.start();
+        try (var channel = java.nio.channels.FileChannel.open(state.resolve("sender.lock"),
+                StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                var held = channel.tryLock()) {
+            assertNotNull(held);
+            LocalCensusSender.drainExclusive(state,
+                    java.net.URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/observations"));
+            assertEquals(0, requests.get(), "busy sender lock must prevent duplicate drain");
+        } finally {
+            server.stop(0);
+        }
     }
 
     /** Default report mode without a host socket stages to the outbox, launches the detached sender, and deduplicates rebuilds. */

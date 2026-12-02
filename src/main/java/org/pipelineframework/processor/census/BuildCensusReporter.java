@@ -123,13 +123,13 @@ public final class BuildCensusReporter implements AutoCloseable {
             LocalCensusSender.launchForMaven(stateDirectory, classpath.orElseThrow(), endpoint.orElseThrow());
             return releasePending;
         }
-        // Never hold JVM shutdown open for network delivery on platforms without detached process launch.
+        // Never hold compilation open for network delivery on platforms without detached process launch;
+        // serialize concurrent fallback drains with the shared non-blocking sender lock.
         if (releasePending) {
             endLocalStage();
             releasePending = false;
         }
-        BuildCensusOutbox.drain(new CensusConfiguration(CensusConfiguration.Mode.OUTBOX, stateDirectory, Optional.empty()),
-                new HttpsCensusTransport(endpoint.orElseThrow()));
+        LocalCensusSender.drainExclusive(stateDirectory, endpoint.orElseThrow());
         return releasePending;
     }
     private void beginLocalStage() {
