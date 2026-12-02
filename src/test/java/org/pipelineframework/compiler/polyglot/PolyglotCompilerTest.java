@@ -964,6 +964,108 @@ class PolyglotCompilerTest {
         assertTrue(ex.getMessage().contains("generated TPF PHP support class"), ex.getMessage());
     }
 
+    @Test
+    void emitsIdenticalReplayTopologyMetadataAcrossAllPolyglotTargets(@TempDir Path temp) throws Exception {
+        Path yaml = temp.resolve("video-pipeline.yaml");
+        Files.writeString(yaml, """
+            version: 3
+            appName: ProductVideo
+            basePackage: demo.video
+            transport: LOCAL
+            platform: COMPUTE
+            connectors:
+              publish-conn:
+                provider: polyglot.connector
+                version: 1
+            types:
+              VideoRequest:
+                fields:
+                  - name: jobId
+                    type: string
+              SceneFrame:
+                fields:
+                  - name: index
+                    type: int32
+              VideoResult:
+                fields:
+                  - name: jobId
+                    type: string
+            steps:
+              - name: Ingest And Validate Product
+                cardinality: ONE_TO_ONE
+                input: VideoRequest
+                output: VideoRequest
+              - name: Expand Frames
+                cardinality: ONE_TO_MANY
+                input: VideoRequest
+                output: SceneFrame
+              - name: Compose Vertical Video
+                cardinality: MANY_TO_ONE
+                input: SceneFrame
+                output: VideoResult
+              - name: Publish Video
+                kind: command
+                operation: video.publish
+                using: publish-conn
+                input: VideoResult
+                output: VideoResult
+            """);
+
+        Path tsOut = temp.resolve("ts");
+        Path pyOut = temp.resolve("py");
+        Path phpOut = temp.resolve("php");
+
+        PolyglotCompiler.CompileResult tsResult = PolyglotCompiler.compile(PolyglotCompiler.Target.TYPESCRIPT, yaml, tsOut);
+        PolyglotCompiler.CompileResult pyResult = PolyglotCompiler.compile(PolyglotCompiler.Target.PYTHON, yaml, pyOut);
+        PolyglotCompiler.CompileResult phpResult = PolyglotCompiler.compile(PolyglotCompiler.Target.PHP, yaml, phpOut);
+
+        Path tsTopology = tsOut.resolve(PolyglotCompiler.REPLAY_TOPOLOGY_RELATIVE_PATH);
+        Path pyTopology = pyOut.resolve(PolyglotCompiler.REPLAY_TOPOLOGY_RELATIVE_PATH);
+        Path phpTopology = phpOut.resolve(PolyglotCompiler.REPLAY_TOPOLOGY_RELATIVE_PATH);
+
+        assertTrue(Files.isRegularFile(tsTopology));
+        assertTrue(tsResult.generatedFiles().contains(tsTopology));
+        assertTrue(pyResult.generatedFiles().contains(pyTopology));
+        assertTrue(phpResult.generatedFiles().contains(phpTopology));
+
+        String tsRaw = Files.readString(tsTopology);
+        assertEquals(tsRaw, Files.readString(pyTopology));
+        assertEquals(tsRaw, Files.readString(phpTopology));
+
+        JsonObject tree = JsonParser.parseString(tsRaw).getAsJsonObject();
+        assertEquals("ProductVideo", tree.get("pipeline").getAsString());
+        JsonArray steps = tree.getAsJsonArray("steps");
+        assertEquals(4, steps.size());
+
+        JsonObject s0 = steps.get(0).getAsJsonObject();
+        assertEquals("polyglot:ingest-and-validate-product", s0.get("runtimeStepClass").getAsString());
+        assertEquals("Ingest And Validate Product", s0.get("step").getAsString());
+        assertEquals("one-to-one", s0.get("cardinality").getAsString());
+        assertEquals("primary", s0.get("renderRole").getAsString());
+        assertFalse(s0.get("deferredCompletion").getAsBoolean());
+
+        JsonObject s1 = steps.get(1).getAsJsonObject();
+        assertEquals("polyglot:expand-frames", s1.get("runtimeStepClass").getAsString());
+        assertEquals("one-to-many", s1.get("cardinality").getAsString());
+
+        JsonObject s2 = steps.get(2).getAsJsonObject();
+        assertEquals("polyglot:compose-vertical-video", s2.get("runtimeStepClass").getAsString());
+        assertEquals("many-to-one", s2.get("cardinality").getAsString());
+
+        JsonObject s3 = steps.get(3).getAsJsonObject();
+        assertEquals("polyglot:publish-video", s3.get("runtimeStepClass").getAsString());
+        assertEquals("command", s3.get("renderRole").getAsString());
+        assertEquals("native-binding:publish-conn/video.publish", s3.get("actorKind").getAsString());
+
+        JsonArray transitions = tree.getAsJsonArray("transitions");
+        assertEquals(3, transitions.size());
+        JsonObject t0 = transitions.get(0).getAsJsonObject();
+        assertEquals("Ingest And Validate Product->Expand Frames", t0.get("id").getAsString());
+        assertEquals("polyglot:ingest-and-validate-product", t0.get("fromRuntimeStepClass").getAsString());
+        assertEquals("polyglot:expand-frames", t0.get("toRuntimeStepClass").getAsString());
+        assertEquals("primary", t0.get("relationKind").getAsString());
+    }
+
     private static boolean isPhp82Available() {
         Process proc = null;
         try {
