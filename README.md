@@ -70,8 +70,16 @@ dependency.
 
 ## Build census
 
-The compiler owns build-only census projection. The Maven integration owns
-retained state and delivery. Local preview is available with javac options
+The compiler owns build-only census projection and default outbox delivery.
+For an approved release (`TPF_CENSUS_PUBLIC_RELEASE_APPROVED=true` at tagged
+release time), reporting is on by default for eligible builds running the
+annotation processor — no `.mvn/extensions.xml` is required. On Linux and macOS,
+the processor's daemon worker stages the observation to the retained local outbox
+and launches a detached sender process that outlives the build JVM; Windows
+drains on the daemon thread. Snapshots and ordinary builds keep the release gate
+off.
+
+Local preview is available with javac options
 `-Atpf.census.mode=preview` and `-Atpf.census.preview=/private/census-preview.json`.
 Opt out with `TPF_CENSUS_ENABLED=false`, JVM property `tpf.census.enabled=false`,
 or processor option `-Atpf.census.enabled=false`. Any disabling source wins, including
@@ -88,43 +96,29 @@ The event covers a successful TPF compiler pass. javac can still report errors a
 annotation processing, and packaging and tests run separately.
 
 The packaged schema is `META-INF/tpf/census-v1.schema.json`; protocol/collector source lives
-in the census collector repository. See the [observation schema](https://github.com/The-Pipeline-Framework/pipelineframework-census/blob/dc320be0e7549abebf2912b46e0ea5c9a4642d5a/protocol/v1.schema.json)
-and [privacy runbook](https://github.com/The-Pipeline-Framework/pipelineframework-census/blob/dc320be0e7549abebf2912b46e0ea5c9a4642d5a/docs/privacy-runbook.md)
+in the census collector repository. See the [observation schema](https://github.com/The-Pipeline-Framework/pipelineframework-census/blob/be29b3d3047d450c4302100a2ced5900e687a814/protocol/v1.schema.json)
+and [privacy runbook](https://github.com/The-Pipeline-Framework/pipelineframework-census/blob/be29b3d3047d450c4302100a2ced5900e687a814/docs/privacy-runbook.md)
 for the accepted fields, retention policy, and collector privacy controls.
 No census dependencies or reporting code are added to generated applications or runtime paths.
 
-### Maven integration
+### Optional Maven core extension
 
-Maven 3.9 with JDK 21 or later on Linux or macOS can load the compiler as a
-core extension. Add it to the application's `.mvn/extensions.xml` alongside
-any existing extensions. Use the exact compiler version used by the application.
-The extension does not replace the existing annotation processor configuration.
+For forked-`javac` or large parallel reactors on Maven 3.9 / JDK 21+ (Linux and
+macOS), you can optionally load the compiler as a Maven core extension in
+`.mvn/extensions.xml` (matching the compiler version used by the application).
+The extension receives bounded local IPC messages during compilation, waits at
+most 125 ms for the final local flush at session end, and launches the detached
+sender once per Maven session.
 
 ```xml
 <extensions>
   <extension>
     <groupId>org.pipelineframework</groupId>
     <artifactId>pipelineframework-compiler</artifactId>
-    <version>26.11.2</version>
+    <version><!-- match the compiler version used by the application --></version>
   </extension>
 </extensions>
 ```
-
-For an approved release, reporting is on by default for eligible builds using
-the extension. Leave `TPF_CENSUS_ENABLED` unset to use that default, or set
-`TPF_CENSUS_ENABLED=false` to disable it. The tagged compiler release workflow
-embeds the public reporting gate only after `TPF_CENSUS_PUBLIC_RELEASE_APPROVED`
-is set to `true` by the release owner. Snapshots and ordinary builds leave the
-gate off. Standalone javac has local preview but no automatic delivery.
-
-The extension receives bounded local messages during compilation and writes
-them to an owner-only outbox on a background thread. Maven allows at most
-125 ms for the final local flush. A separate sender starts when an eligible
-observation is pending or the local flush reaches its deadline. It checks
-retained state after the Maven session ends. If CI kills
-it, the next build with the same retained state can retry. CI and container
-builds need `TPF_CENSUS_STATE_PERSISTENT=true` and genuinely retained local
-storage. Expired events are discarded.
 
 ### Verification
 

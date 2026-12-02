@@ -411,10 +411,148 @@ public class CensusForkedJavacTest {
         }
     }
 
-    /** Packages the real extension with the release gate enabled for a loopback-only test. */
-    private String extensionClasspath() throws Exception {
+    /** Proves an ordinary Maven compile without .mvn/extensions.xml delivers when the compiler JAR is release-approved. */
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void defaultProcessorDeliversWithoutMavenExtension() throws Exception {
+        Path approvedJar = approvedCompilerJar();
+        var receipts = new AtomicInteger();
+        var requests = new AtomicInteger();
+        var arrived = new java.util.concurrent.CountDownLatch(1);
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/observations", request -> {
+            requests.incrementAndGet();
+            try (request) {
+                var body = JsonParser.parseReader(new java.io.InputStreamReader(request.getRequestBody(),
+                        java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
+                if (body.get("schema_version").getAsInt() != 1 || !body.has("application_instance_id")
+                        || body.toString().contains("privatefixture") || body.toString().contains(root.toString())) {
+                    request.sendResponseHeaders(400, -1);
+                    return;
+                }
+                receipts.incrementAndGet();
+                request.sendResponseHeaders(204, -1);
+                arrived.countDown();
+            }
+        });
+        server.start();
+        try {
+            String endpoint = "http://127.0.0.1:" + server.getAddress().getPort() + "/observations";
+            Path project = Files.createDirectory(root.resolve("no-extension"));
+            Path pom = createInProcessMavenProject(project, "no-extension", approvedJar);
+            Path state = root.resolve("no-extension-state");
+            runInProcessMaven(project, pom, state, endpoint, Optional.empty(), Optional.empty());
+            assertTrue(arrived.await(8, TimeUnit.SECONDS), "default processor must deliver without .mvn/extensions.xml");
+            String timing = Files.readString(project.resolve("processor-timing"));
+            assertTrue(timing.endsWith("mode=null socket=false"), "no Maven extension must be active: " + timing);
+            Path stateFile = state.resolve("state.json");
+            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4);
+            while (System.nanoTime() < deadline && (!Files.isRegularFile(stateFile) || pending(stateFile))) Thread.sleep(20);
+            assertTrue(Files.isRegularFile(stateFile));
+            assertFalse(pending(stateFile));
+            assertEquals(1, receipts.get());
+
+            // Second compile with same retained state deduplicates within the week.
+            Files.writeString(project.resolve("source/privatefixture/Service.java"), "\n",
+                    java.nio.file.StandardOpenOption.APPEND);
+            runInProcessMaven(project, pom, state, endpoint, Optional.empty(), Optional.empty());
+            Thread.sleep(400);
+            assertEquals(1, requests.get(), "rebuild must deduplicate without resending");
+
+            // Opt-out creates no state and sends no request.
+            Path disabledState = root.resolve("no-extension-disabled");
+            Files.writeString(project.resolve("source/privatefixture/Service.java"), "\n",
+                    java.nio.file.StandardOpenOption.APPEND);
+            runInProcessMaven(project, pom, disabledState, endpoint, Optional.of("false"), Optional.empty());
+            assertFalse(Files.exists(disabledState), "opt-out must not create state");
+            assertEquals(1, requests.get());
+
+            // Disposable CI without TPF_CENSUS_STATE_PERSISTENT=true creates no state and sends no request.
+            Path disposableCi = root.resolve("no-extension-ci");
+            Files.writeString(project.resolve("source/privatefixture/Service.java"), "\n",
+                    java.nio.file.StandardOpenOption.APPEND);
+            runInProcessMaven(project, pom, disposableCi, endpoint, Optional.empty(), Optional.of(false));
+            assertFalse(Files.exists(disposableCi), "disposable CI must not create state");
+            assertEquals(1, requests.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** Creates a default in-process Maven project using only the annotation processor, with no core extension. */
+    private Path createInProcessMavenProject(Path project, String name, Path approvedJar) throws Exception {
+        Path source = Files.createDirectory(project.resolve("source"));
+        writeFixture(source);
+        Files.move(source.resolve("Service.java"), Files.createDirectory(source.resolve("privatefixture")).resolve("Service.java"));
+        String baseClasspath = System.getProperty("java.class.path");
+        String approvedClasspath = xml(approvedJar + java.io.File.pathSeparator + baseClasspath);
+        Path pom = project.resolve("pom.xml");
+        Files.writeString(pom, """
+                <project>
+                  <modelVersion>4.0.0</modelVersion><groupId>test.local</groupId>
+                  <artifactId>%s</artifactId><version>1</version>
+                  <build><sourceDirectory>source</sourceDirectory><plugins><plugin>
+                    <groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId>
+                    <version>3.14.0</version><configuration>
+                      <fork>false</fork><release>21</release>
+                      <compilerArgs>
+                        <arg>-classpath</arg><arg>%s</arg><arg>-processorpath</arg><arg>%s</arg>
+                        <arg>-processor</arg><arg>%s</arg>
+                        <arg>-Apipeline.generatedSourcesDir=%s</arg>
+                        <arg>-Apipeline.config=%s</arg><arg>-Apipeline.orchestrator.generate=true</arg>
+                      </compilerArgs>
+                    </configuration></plugin></plugins></build>
+                </project>
+                """.formatted(name, approvedClasspath, approvedClasspath, TimingProcessor.class.getName(),
+                xml(project.resolve("target/generated-sources/pipeline").toString()), xml(source.resolve("pipeline.yaml").toString())));
+        return pom;
+    }
+
+    /** Runs a plain Maven compile with no core extension classpath. */
+    private void runInProcessMaven(Path project, Path pom, Path state, String endpoint,
+            Optional<String> enabled, Optional<Boolean> ciPersistent) throws Exception {
+        Path compilerRoot = Path.of(System.getProperty("compiler.project.basedir"));
+        Path timing = project.resolve("processor-timing");
+        Path log = project.resolve("maven-" + state.getFileName() + ".log");
+        var command = List.of(compilerRoot.resolve("mvnw").toString(), "-o", "-B", "-f", pom.toString(),
+                "-Dmaven.repo.local=" + compilerRoot.resolve(".m2/repository"),
+                "-Dtpf.census.localCollector=" + endpoint, "compile");
+        var builder = new ProcessBuilder(command).directory(compilerRoot.toFile())
+                .redirectErrorStream(true).redirectOutput(log.toFile());
+        builder.environment().remove("TPF_CENSUS_ENABLED");
+        builder.environment().remove("TPF_CENSUS_MODE");
+        builder.environment().remove("TPF_CENSUS_PREVIEW");
+        builder.environment().remove("TPF_CENSUS_HOST_SOCKET");
+        builder.environment().remove("TPF_CENSUS_STATE_PERSISTENT");
+        builder.environment().remove("GITHUB_ACTIONS");
+        builder.environment().remove("CI");
+        enabled.ifPresent(value -> builder.environment().put("TPF_CENSUS_ENABLED", value));
+        if (ciPersistent.isPresent()) {
+            builder.environment().put("GITHUB_ACTIONS", "true");
+            if (ciPersistent.orElseThrow()) builder.environment().put("TPF_CENSUS_STATE_PERSISTENT", "true");
+        } else {
+            builder.environment().put("TPF_CENSUS_STATE_PERSISTENT", "true");
+        }
+        builder.environment().put("TPF_CENSUS_STATE_DIR", state.toString());
+        builder.environment().put("TPF_CENSUS_TEST_TIMING_FILE", timing.toString());
+        Process process = builder.start();
+        try {
+            assertTrue(process.waitFor(40, TimeUnit.SECONDS), "in-process Maven compile timed out");
+            assertEquals(0, process.exitValue(), () -> {
+                try { return Files.readString(log); }
+                catch (java.io.IOException error) { return error.toString(); }
+            });
+            assertTrue(Files.isRegularFile(project.resolve("target/classes/privatefixture/Service.class")));
+        } finally {
+            if (process.isAlive()) process.destroyForcibly();
+        }
+    }
+
+    /** Packages the compiler artifact with public_reporting=true for loopback-only tests. */
+    private Path approvedCompilerJar() throws Exception {
         Path classes = Path.of(MavenCensusLifecycle.class.getProtectionDomain().getCodeSource().getLocation().toURI());
         Path jar = root.resolve("census-release-test.jar");
+        if (Files.isRegularFile(jar)) return jar;
         try (var output = new java.util.jar.JarOutputStream(Files.newOutputStream(jar));
                 var files = Files.walk(classes)) {
             for (Path file : files.filter(Files::isRegularFile).toList()) {
@@ -428,6 +566,12 @@ public class CensusForkedJavacTest {
                 output.closeEntry();
             }
         }
+        return jar;
+    }
+
+    /** Packages the real extension with the release gate enabled for a loopback-only test. */
+    private String extensionClasspath() throws Exception {
+        Path jar = approvedCompilerJar();
         return "-Dmaven.ext.class.path=" + String.join(java.io.File.pathSeparator, List.of(jar.toString(),
                 Path.of(com.google.gson.Gson.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toString(),
                 Path.of(org.pipelineframework.annotation.PipelineStep.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toString()));

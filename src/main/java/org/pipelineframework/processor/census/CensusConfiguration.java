@@ -1,9 +1,10 @@
 package org.pipelineframework.processor.census;
 
+import java.net.URI;
 import java.nio.file.*;
 import java.util.*;
 
-/** Shared build-frontend policy. The release artifact is preview-only until public rollout is approved. */
+/** Shared build-frontend policy. Snapshots and unapproved builds keep public reporting disabled. */
 public record CensusConfiguration(Mode mode, Path stateDirectory, Optional<Path> previewFile, Optional<Path> hostSocket) {
     public enum Mode { OFF, PREVIEW, OUTBOX, REPORT }
     public CensusConfiguration(Mode mode, Path stateDirectory, Optional<Path> previewFile) {
@@ -15,7 +16,7 @@ public record CensusConfiguration(Mode mode, Path stateDirectory, Optional<Path>
     }
     /** Resolves opt-outs before preview or reporting and requires retained state on known disposable hosts. */
     public static CensusConfiguration resolve(Map<String, String> options, Map<String, String> environment, Properties properties) {
-        return resolve(options, environment, properties, false);
+        return resolve(options, environment, properties, false, resolvedEndpoint(environment, properties).isPresent());
     }
 
     /** Selects the default user state directory for an installed Maven integration. */
@@ -27,12 +28,21 @@ public record CensusConfiguration(Mode mode, Path stateDirectory, Optional<Path>
     static CensusConfiguration forMaven(Properties userProperties, Map<String, String> environment, Properties properties) {
         String mode = userProperties.getProperty("tpf.census.mode", environment.getOrDefault("TPF_CENSUS_MODE", "outbox"));
         return resolve(Map.of("tpf.census.mode", mode, "tpf.census.enabled",
-                userProperties.getProperty("tpf.census.enabled", "true")), environment, properties, true);
+                userProperties.getProperty("tpf.census.enabled", "true")), environment, properties, true, false);
+    }
+
+    /** Resolves the fixed public endpoint for an approved release or an explicit loopback test collector. */
+    static Optional<URI> resolvedEndpoint(Map<String, String> environment, Properties properties) {
+        String local = properties.getProperty("tpf.census.localCollector");
+        if (local != null && !CensusRelease.ENABLED && !"true".equalsIgnoreCase(environment.get("TPF_CENSUS_ENABLED"))) {
+            return Optional.empty();
+        }
+        return CensusRelease.endpoint(local);
     }
 
     /** Applies precedence, eligibility and private state configuration shared by compiler hosts. */
-    private static CensusConfiguration resolve(Map<String, String> options, Map<String, String> environment,
-            Properties properties, boolean mavenHost) {
+    static CensusConfiguration resolve(Map<String, String> options, Map<String, String> environment,
+            Properties properties, boolean mavenHost, boolean releaseApproved) {
         try {
             Path home = Path.of(properties.getProperty("user.home", "."));
             String os = properties.getProperty("os.name", "").toLowerCase(Locale.ROOT);
@@ -57,7 +67,8 @@ public record CensusConfiguration(Mode mode, Path stateDirectory, Optional<Path>
                     ? Mode.OFF : requested.equals("preview") ? Mode.PREVIEW
                     : requested.equals("outbox") && state.isAbsolute()
                             && (mavenHost || options.containsKey("tpf.census.hostSocket")
-                            || environment.containsKey("TPF_CENSUS_STATE_DIR")) ? Mode.OUTBOX : Mode.OFF;
+                            || environment.containsKey("TPF_CENSUS_STATE_DIR")) ? Mode.OUTBOX
+                    : requested.equals("report") && releaseApproved && state.isAbsolute() ? Mode.REPORT : Mode.OFF;
             Optional<Path> preview = Optional.ofNullable(options.getOrDefault("tpf.census.preview", environment.get("TPF_CENSUS_PREVIEW"))).map(Path::of);
             if (mode == Mode.PREVIEW && preview.isEmpty()) mode = Mode.OFF;
             Optional<Path> hostSocket = Optional.empty();
