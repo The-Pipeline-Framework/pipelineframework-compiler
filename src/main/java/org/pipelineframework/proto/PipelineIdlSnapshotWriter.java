@@ -8,16 +8,22 @@ package org.pipelineframework.proto;
 import java.io.IOException;
 import java.nio.file.*;
 import java.util.List;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jdk8.Jdk8Module;
 import org.pipelineframework.config.template.PipelineTemplateConfig;
 import org.pipelineframework.config.template.PipelineIdlSnapshot;
 import org.pipelineframework.config.template.PipelineIdlCompatibilityChecker;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.MapperFeature;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 final class PipelineIdlSnapshotWriter {
     private static final String IDL_SNAPSHOT_PROPERTY = "tpf.idl.compat.baseline";
     private static final String IDL_SNAPSHOT_ENV = "TPF_IDL_COMPAT_BASELINE";
-    private static final ObjectMapper IDL_MAPPER = new ObjectMapper().registerModule(new Jdk8Module());
+    private static final ObjectMapper IDL_MAPPER = JsonMapper.builder()
+        .disable(MapperFeature.SORT_PROPERTIES_ALPHABETICALLY)
+        .disable(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
+        .build();
 
     Path resolveIdlStatePath(Path configPath) {
         String configFileName = configPath.getFileName().toString();
@@ -66,7 +72,7 @@ final class PipelineIdlSnapshotWriter {
             if (bootstrap) {
                 writeIdlLock(statePath, snapshot);
             }
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             throw new IllegalStateException("Failed to write IDL snapshot", e);
         }
     }
@@ -85,7 +91,7 @@ final class PipelineIdlSnapshotWriter {
     PipelineIdlSnapshot readBaselineSnapshot(String baseline) {
         try {
             return IDL_MAPPER.readValue(Path.of(baseline).toFile(), PipelineIdlSnapshot.class);
-        } catch (InvalidPathException | IOException | SecurityException e) {
+        } catch (InvalidPathException | JacksonException | SecurityException e) {
             throw new IllegalStateException("Invalid IDL compatibility baseline path '" + baseline + "'", e);
         }
     }

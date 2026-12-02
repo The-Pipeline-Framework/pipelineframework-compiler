@@ -142,7 +142,7 @@ public record ExternalAdapterRenderer(GenerationTarget target) implements Pipeli
         }
         if (useJacksonFallback) {
             FieldSpec objectMapperField = FieldSpec.builder(
-                    ClassName.get("com.fasterxml.jackson.databind", "ObjectMapper"),
+                    ClassName.get("tools.jackson.databind", "ObjectMapper"),
                     "objectMapper")
                 .addAnnotation(RuntimeSymbols.INJECT)
                 .addModifiers(Modifier.PRIVATE)
@@ -316,8 +316,8 @@ public record ExternalAdapterRenderer(GenerationTarget target) implements Pipeli
 
     private boolean isJacksonAvailable(GenerationContext ctx) {
         if (ctx != null && ctx.compilerServices().available() && ctx.compilerServices().elements() != null) {
-            return ctx.compilerServices().elements().getTypeElement("com.fasterxml.jackson.databind.ObjectMapper") != null
-                && ctx.compilerServices().elements().getTypeElement("com.fasterxml.jackson.core.type.TypeReference") != null;
+            return ctx.compilerServices().elements().getTypeElement("tools.jackson.databind.ObjectMapper") != null
+                && ctx.compilerServices().elements().getTypeElement("tools.jackson.core.type.TypeReference") != null;
         }
         return false;
     }
@@ -329,7 +329,7 @@ public record ExternalAdapterRenderer(GenerationTarget target) implements Pipeli
             .addParameter(appInputType, "input")
             .beginControlFlow("try")
             .addStatement("return objectMapper.convertValue(input, new $T<$T>() {})",
-                ClassName.get("com.fasterxml.jackson.core.type", "TypeReference"),
+                ClassName.get("tools.jackson.core.type", "TypeReference"),
                 operatorInputType)
             .nextControlFlow("catch ($T e)", RuntimeException.class)
             .addStatement("throw new $T($S, e)",
@@ -346,7 +346,7 @@ public record ExternalAdapterRenderer(GenerationTarget target) implements Pipeli
             .addParameter(operatorOutputType, "output")
             .beginControlFlow("try")
             .addStatement("return objectMapper.convertValue(output, new $T<$T>() {})",
-                ClassName.get("com.fasterxml.jackson.core.type", "TypeReference"),
+                ClassName.get("tools.jackson.core.type", "TypeReference"),
                 appOutputType)
             .nextControlFlow("catch ($T e)", RuntimeException.class)
             .addStatement("throw new $T($S, e)",

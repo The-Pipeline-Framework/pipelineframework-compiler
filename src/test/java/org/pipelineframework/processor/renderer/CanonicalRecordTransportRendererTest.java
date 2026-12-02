@@ -5,7 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import com.squareup.javapoet.ClassName;
 import java.io.StringWriter;
 import java.net.URI;
@@ -114,9 +114,9 @@ class CanonicalRecordTransportRendererTest {
         }
         try (var loader = new URLClassLoader(new java.net.URL[]{classes.toUri().toURL()}, getClass().getClassLoader())) {
             Class<?> dto = loader.loadClass("com.example.dto.ParentDto");
-            Object missing = new ObjectMapper().readValue("{}", dto);
+            Object missing = JsonMapper.builder().build().readValue("{}", dto);
             assertEquals(List.of(), dto.getMethod("labels").invoke(missing));
-            Object populated = new ObjectMapper().readValue("{\"labels\":[\"one\",\"two\"]}", dto);
+            Object populated = JsonMapper.builder().build().readValue("{\"labels\":[\"one\",\"two\"]}", dto);
             assertEquals(List.of("one", "two"), dto.getMethod("labels").invoke(populated));
         }
     }

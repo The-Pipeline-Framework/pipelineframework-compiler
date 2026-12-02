@@ -9,15 +9,19 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jdk8.Jdk8Module;
 import org.pipelineframework.config.template.*;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.MapperFeature;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 final class ExternalStepHostContractRenderer {
     private static final String EXTERNAL_STEP_HOSTS_MANIFEST = "external-step-hosts.json";
     private static final String EXTERNAL_STEP_HOSTS_README = "EXTERNAL-STEP-HOSTS.md";
     private static final String EXTERNAL_STEP_HOSTS_PROTOCOL_VERSION = "tpf.external-step-hosts.v1";
-    private static final ObjectMapper MAPPER = new ObjectMapper().registerModule(new Jdk8Module());
+    private static final ObjectMapper MAPPER = JsonMapper.builder()
+        .disable(MapperFeature.SORT_PROPERTIES_ALPHABETICALLY)
+        .build();
 
     void write(String basePackage, Path outputDir, List<ResolvedStep> steps, String typesProtoName) {
         List<ExternalStepHostContract> contracts = externalStepHostContracts(basePackage, steps, typesProtoName);
@@ -35,7 +39,7 @@ final class ExternalStepHostContractRenderer {
         Path manifestPath = outputDir.resolve(EXTERNAL_STEP_HOSTS_MANIFEST);
         try {
             MAPPER.writerWithDefaultPrettyPrinter().writeValue(manifestPath.toFile(), manifest);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Failed to write JSON file: " + manifestPath, e);
         }
         Path readmePath = outputDir.resolve(EXTERNAL_STEP_HOSTS_README);

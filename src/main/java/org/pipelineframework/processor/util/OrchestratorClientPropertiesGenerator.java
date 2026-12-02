@@ -400,8 +400,6 @@ public class OrchestratorClientPropertiesGenerator {
                 .append(client.host()).append("\n");
             writer.append("quarkus.grpc.clients.").append(client.name()).append(".port=")
                 .append(client.port()).append("\n");
-            writer.append("quarkus.grpc.clients.").append(client.name())
-                .append(".use-quarkus-grpc-client=true\n");
             if (client.tlsConfigurationName() != null) {
                 String tlsDefault = client.tlsConfigurationName();
                 String tlsExpression = "${pipeline.client.tls-configuration-name:" + tlsDefault + "}";
@@ -452,8 +450,6 @@ public class OrchestratorClientPropertiesGenerator {
                 .append(client.host()).append("\n");
             writer.append("quarkus.grpc.clients.").append(client.name()).append(".port=")
                 .append(client.port()).append("\n");
-            writer.append("quarkus.grpc.clients.").append(client.name())
-                .append(".use-quarkus-grpc-client=true\n");
             if (client.tlsConfigurationName() != null) {
                 String tlsDefault = client.tlsConfigurationName();
                 String tlsExpression = "${pipeline.client.tls-configuration-name:" + tlsDefault + "}";

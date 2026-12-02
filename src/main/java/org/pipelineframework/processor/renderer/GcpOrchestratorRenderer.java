@@ -198,7 +198,9 @@ public class GcpOrchestratorRenderer extends AbstractOrchestratorFunctionHandler
      */
     private MethodSpec buildGcpRunAsyncHandler(String basePackage, ClassName inputDto, TypeName runAsyncRequestType, ClassName runAsyncAcceptedDto, boolean streamingInput, boolean streamingOutput) {
         ClassName list = ClassName.get(List.class);
-        ClassName objectMapper = ClassName.get("com.fasterxml.jackson.databind", "ObjectMapper");
+        ClassName objectMapper = ClassName.get("tools.jackson.databind", "ObjectMapper");
+        ClassName jsonMapper = ClassName.get("tools.jackson.databind.json", "JsonMapper");
+        ClassName deserializationFeature = ClassName.get("tools.jackson.databind", "DeserializationFeature");
         ClassName duration = ClassName.get("java.time", "Duration");
 
         return MethodSpec.methodBuilder("service")
@@ -208,7 +210,7 @@ public class GcpOrchestratorRenderer extends AbstractOrchestratorFunctionHandler
             .addParameter(HTTP_REQUEST, "request")
             .addParameter(HTTP_RESPONSE, "response")
             .addException(Exception.class)
-            .addStatement("$T mapper = new $T()", objectMapper, objectMapper)
+            .addStatement("$T mapper = $T.builder().enable($T.FAIL_ON_UNKNOWN_PROPERTIES).build()", objectMapper, jsonMapper, deserializationFeature)
             .addStatement("$T envelope = mapper.readValue(request.getReader(), $T.class)", runAsyncRequestType, runAsyncRequestType)
             .addStatement("$T executionInput", Object.class)
             .beginControlFlow("if (envelope != null && envelope.inputBatch != null && !envelope.inputBatch.isEmpty())")
@@ -245,7 +247,7 @@ public class GcpOrchestratorRenderer extends AbstractOrchestratorFunctionHandler
             .addStatement("throw new IllegalArgumentException($S)", "executionId is required")
             .endControlFlow()
             .addStatement("$T result = pipelineExecutionService.getExecutionStatus(tenantId, executionId).await().atMost($T.ofSeconds(30))", executionStatusDto, ClassName.get("java.time", "Duration"))
-            .addStatement("response.getWriter().write(new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(result))")
+            .addStatement("response.getWriter().write($T.builder().build().writeValueAsString(result))", ClassName.get("tools.jackson.databind.json", "JsonMapper"))
             .addStatement("response.setStatusCode(200)")
             .build();
     }
@@ -272,7 +274,7 @@ public class GcpOrchestratorRenderer extends AbstractOrchestratorFunctionHandler
             .addStatement("throw new IllegalArgumentException($S)", "executionId is required")
             .endControlFlow()
             .addStatement("$T result = pipelineExecutionService.<$T>getExecutionResult(tenantId, executionId, $T.class, $L).await().atMost($T.ofSeconds(30))", asyncResultType, outputDto, outputDto, streamingOutput, ClassName.get("java.time", "Duration"))
-            .addStatement("response.getWriter().write(new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(result))")
+            .addStatement("response.getWriter().write($T.builder().build().writeValueAsString(result))", ClassName.get("tools.jackson.databind.json", "JsonMapper"))
             .addStatement("response.setStatusCode(200)")
             .build();
     }

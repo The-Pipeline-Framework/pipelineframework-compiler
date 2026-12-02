@@ -27,8 +27,8 @@ import java.util.TreeMap;
 import java.util.UUID;
 import javax.tools.ToolProvider;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junitpioneer.jupiter.ClearSystemProperty;
@@ -288,12 +288,12 @@ class PipelineProtoGeneratorTest {
 
         String operation = Files.readString(outputDir.resolve("create-pending-request-svc.proto"));
         String orchestrator = Files.readString(outputDir.resolve("orchestrator.proto"));
-        JsonNode idl = new ObjectMapper().readTree(Files.readString(tempDir.resolve("deferred-pipeline.idl.json")));
+        JsonNode idl = JsonMapper.builder().build().readTree(Files.readString(tempDir.resolve("deferred-pipeline.idl.json")));
         assertTrue(operation.contains("returns (Pending)"));
         assertTrue(operation.contains("service ObservePersistencePendingSideEffectService"));
         assertFalse(operation.contains("service ObservePersistenceDecisionSideEffectService"));
         assertTrue(orchestrator.contains("returns (Decision)"));
-        assertEquals("Pending", idl.path("steps").get(0).path("operationOutputTypeName").asText());
+        assertEquals("Pending", idl.path("steps").get(0).path("operationOutputTypeName").asString());
     }
 
     @Test
@@ -1555,30 +1555,30 @@ class PipelineProtoGeneratorTest {
         assertTrue(Files.exists(manifestPath));
         assertTrue(Files.exists(readmePath));
 
-        JsonNode manifest = new ObjectMapper().readTree(manifestPath.toFile());
-        assertEquals("tpf.external-step-hosts.v1", manifest.path("protocolVersion").asText());
-        assertEquals("com.example.remote", manifest.path("basePackage").asText());
-        assertEquals("pipeline-types.proto", manifest.path("typesProto").asText());
+        JsonNode manifest = JsonMapper.builder().build().readTree(manifestPath.toFile());
+        assertEquals("tpf.external-step-hosts.v1", manifest.path("protocolVersion").asString());
+        assertEquals("com.example.remote", manifest.path("basePackage").asString());
+        assertEquals("pipeline-types.proto", manifest.path("typesProto").asString());
 
         JsonNode steps = manifest.path("steps");
         assertEquals(1, steps.size());
         JsonNode step = steps.get(0);
-        assertEquals("Charge Card", step.path("step").asText());
-        assertEquals("charge-card", step.path("operatorId").asText());
-        assertEquals("PROTOBUF_HTTP_V1", step.path("protocol").asText());
-        assertEquals("ProcessChargeCardService", step.path("service").asText());
-        assertEquals("remoteProcess", step.path("rpc").asText());
-        assertEquals("charge-card-svc.proto", step.path("proto").asText());
-        assertEquals("ChargeRequest", step.path("inputType").asText());
-        assertEquals("ChargeResult", step.path("outputType").asText());
-        assertEquals("tpf.remote-operators.charge-card.url", step.path("target").path("urlConfigKey").asText());
-        assertEquals("application/x-protobuf", step.path("http").path("contentType").asText());
-        assertEquals("google.rpc.Status", step.path("http").path("failureEnvelope").asText());
+        assertEquals("Charge Card", step.path("step").asString());
+        assertEquals("charge-card", step.path("operatorId").asString());
+        assertEquals("PROTOBUF_HTTP_V1", step.path("protocol").asString());
+        assertEquals("ProcessChargeCardService", step.path("service").asString());
+        assertEquals("remoteProcess", step.path("rpc").asString());
+        assertEquals("charge-card-svc.proto", step.path("proto").asString());
+        assertEquals("ChargeRequest", step.path("inputType").asString());
+        assertEquals("ChargeResult", step.path("outputType").asString());
+        assertEquals("tpf.remote-operators.charge-card.url", step.path("target").path("urlConfigKey").asString());
+        assertEquals("application/x-protobuf", step.path("http").path("contentType").asString());
+        assertEquals("google.rpc.Status", step.path("http").path("failureEnvelope").asString());
         JsonNode headers = step.path("http").path("headers");
         assertTrue(headers.isArray(), "headers must be an array");
         assertTrue(headers.size() >= 2, "headers must include at least correlation and execution ids");
-        assertEquals("x-tpf-correlation-id", headers.get(0).asText());
-        assertEquals("x-tpf-execution-id", headers.get(1).asText());
+        assertEquals("x-tpf-correlation-id", headers.get(0).asString());
+        assertEquals("x-tpf-execution-id", headers.get(1).asString());
 
         String readme = Files.readString(readmePath);
         assertTrue(readme.contains("# External Step Host Contracts"));
@@ -2274,24 +2274,24 @@ class PipelineProtoGeneratorTest {
         assertTrue(Files.exists(outputDir.resolve("check-fraud-svc.proto")));
         assertTrue(Files.exists(outputDir.resolve("charge-card-svc.proto")));
 
-        JsonNode manifest = new ObjectMapper().readTree(manifestPath.toFile());
+        JsonNode manifest = JsonMapper.builder().build().readTree(manifestPath.toFile());
         JsonNode steps = manifest.path("steps");
         assertEquals(2, steps.size());
 
         JsonNode first = steps.get(0);
-        assertEquals("Check Fraud", first.path("step").asText());
-        assertEquals("fraud-check", first.path("operatorId").asText());
-        assertEquals("check-fraud-svc.proto", first.path("proto").asText());
-        assertEquals("ProcessCheckFraudService", first.path("service").asText());
-        assertEquals("OrderRequest", first.path("inputType").asText());
-        assertEquals("FraudResult", first.path("outputType").asText());
+        assertEquals("Check Fraud", first.path("step").asString());
+        assertEquals("fraud-check", first.path("operatorId").asString());
+        assertEquals("check-fraud-svc.proto", first.path("proto").asString());
+        assertEquals("ProcessCheckFraudService", first.path("service").asString());
+        assertEquals("OrderRequest", first.path("inputType").asString());
+        assertEquals("FraudResult", first.path("outputType").asString());
 
         JsonNode second = steps.get(1);
-        assertEquals("Charge Card", second.path("step").asText());
-        assertEquals("charge-card", second.path("operatorId").asText());
-        assertEquals("charge-card-svc.proto", second.path("proto").asText());
-        assertEquals("ProcessChargeCardService", second.path("service").asText());
-        assertEquals("ChargeResult", second.path("outputType").asText());
+        assertEquals("Charge Card", second.path("step").asString());
+        assertEquals("charge-card", second.path("operatorId").asString());
+        assertEquals("charge-card-svc.proto", second.path("proto").asString());
+        assertEquals("ProcessChargeCardService", second.path("service").asString());
+        assertEquals("ChargeResult", second.path("outputType").asString());
 
         String readme = Files.readString(outputDir.resolve("EXTERNAL-STEP-HOSTS.md"));
         assertTrue(readme.contains("Check Fraud"));
@@ -2347,11 +2347,11 @@ class PipelineProtoGeneratorTest {
         Path manifestPath = outputDir.resolve("external-step-hosts.json");
         assertTrue(Files.exists(manifestPath));
 
-        JsonNode manifest = new ObjectMapper().readTree(manifestPath.toFile());
+        JsonNode manifest = JsonMapper.builder().build().readTree(manifestPath.toFile());
         JsonNode steps = manifest.path("steps");
         assertEquals(1, steps.size(), "Only remote step should appear in manifest");
-        assertEquals("Remote Step", steps.get(0).path("step").asText());
-        assertEquals("remote-op", steps.get(0).path("operatorId").asText());
+        assertEquals("Remote Step", steps.get(0).path("step").asString());
+        assertEquals("remote-op", steps.get(0).path("operatorId").asString());
     }
 
     @Test
@@ -2394,9 +2394,9 @@ class PipelineProtoGeneratorTest {
         Path manifestPath = outputDir.resolve("external-step-hosts.json");
         assertTrue(Files.exists(manifestPath));
 
-        JsonNode manifest = new ObjectMapper().readTree(manifestPath.toFile());
+        JsonNode manifest = JsonMapper.builder().build().readTree(manifestPath.toFile());
         JsonNode step = manifest.path("steps").get(0);
-        assertEquals("https://service.example.com/grpc", step.path("target").path("url").asText());
+        assertEquals("https://service.example.com/grpc", step.path("target").path("url").asString());
         assertTrue(step.path("target").path("urlConfigKey").isMissingNode(),
             "urlConfigKey must not appear when direct url is used");
     }
@@ -2438,14 +2438,14 @@ class PipelineProtoGeneratorTest {
 
         new PipelineProtoGenerator().generate(tempDir, configPath, outputDir);
 
-        JsonNode manifest = new ObjectMapper().readTree(outputDir.resolve("external-step-hosts.json").toFile());
+        JsonNode manifest = JsonMapper.builder().build().readTree(outputDir.resolve("external-step-hosts.json").toFile());
         JsonNode step = manifest.path("steps").get(0);
-        assertEquals("ENVELOPE_HTTP_V1", step.path("protocol").asText());
-        assertEquals("application/vnd.tpf.envelope.v1+json", step.path("http").path("contentType").asText());
-        assertEquals("ENVELOPE", step.path("payloadPolicy").path("mode").asText());
-        assertEquals("strict", step.path("payloadPolicy").path("control").asText());
-        assertEquals("tpf.envelope.v1", step.path("payloadPolicy").path("protocolVersion").asText());
-        assertEquals("json", step.path("payloadPolicy").path("payload").get(0).asText());
+        assertEquals("ENVELOPE_HTTP_V1", step.path("protocol").asString());
+        assertEquals("application/vnd.tpf.envelope.v1+json", step.path("http").path("contentType").asString());
+        assertEquals("ENVELOPE", step.path("payloadPolicy").path("mode").asString());
+        assertEquals("strict", step.path("payloadPolicy").path("control").asString());
+        assertEquals("tpf.envelope.v1", step.path("payloadPolicy").path("protocolVersion").asString());
+        assertEquals("json", step.path("payloadPolicy").path("payload").get(0).asString());
 
         String readme = Files.readString(outputDir.resolve("EXTERNAL-STEP-HOSTS.md"));
         assertTrue(readme.contains("For `ENVELOPE_HTTP_V1`"));
@@ -2536,9 +2536,9 @@ class PipelineProtoGeneratorTest {
         assertTrue(Files.exists(outputDir.resolve("orchestrator.proto")),
             "GRPC transport still generates orchestrator proto");
 
-        JsonNode manifest = new ObjectMapper().readTree(outputDir.resolve("external-step-hosts.json").toFile());
+        JsonNode manifest = JsonMapper.builder().build().readTree(outputDir.resolve("external-step-hosts.json").toFile());
         assertEquals(1, manifest.path("steps").size());
-        assertEquals("grpc-remote", manifest.path("steps").get(0).path("operatorId").asText());
+        assertEquals("grpc-remote", manifest.path("steps").get(0).path("operatorId").asString());
     }
 
     @Test
@@ -2578,11 +2578,11 @@ class PipelineProtoGeneratorTest {
 
         new PipelineProtoGenerator().generate(tempDir, configPath, outputDir);
 
-        JsonNode manifest = new ObjectMapper().readTree(outputDir.resolve("external-step-hosts.json").toFile());
+        JsonNode manifest = JsonMapper.builder().build().readTree(outputDir.resolve("external-step-hosts.json").toFile());
         JsonNode headers = manifest.path("steps").get(0).path("http").path("headers");
         assertTrue(headers.isArray());
         List<String> headerList = new ArrayList<>();
-        headers.forEach(h -> headerList.add(h.asText()));
+        headers.forEach(h -> headerList.add(h.asString()));
 
         assertTrue(headerList.contains("x-tpf-correlation-id"), "must include x-tpf-correlation-id");
         assertTrue(headerList.contains("x-tpf-execution-id"), "must include x-tpf-execution-id");
@@ -2594,9 +2594,9 @@ class PipelineProtoGeneratorTest {
         assertEquals(7, headerList.size(), "exactly 7 TPF metadata headers must be declared");
 
         JsonNode http = manifest.path("steps").get(0).path("http");
-        assertEquals("POST", http.path("method").asText());
-        assertEquals("application/x-protobuf", http.path("accept").asText());
-        assertEquals("2xx", http.path("successStatus").asText());
+        assertEquals("POST", http.path("method").asString());
+        assertEquals("application/x-protobuf", http.path("accept").asString());
+        assertEquals("2xx", http.path("successStatus").asString());
     }
 
     @Test
@@ -2682,9 +2682,9 @@ class PipelineProtoGeneratorTest {
         Path manifestPath = outputDir.resolve("external-step-hosts.json");
         assertTrue(Files.exists(manifestPath));
 
-        JsonNode manifest = new ObjectMapper().readTree(manifestPath.toFile());
+        JsonNode manifest = JsonMapper.builder().build().readTree(manifestPath.toFile());
         JsonNode step = manifest.path("steps").get(0);
-        assertEquals("No Timeout Step", step.path("step").asText());
+        assertEquals("No Timeout Step", step.path("step").asString());
         assertTrue(step.path("timeoutMs").isNull() || step.path("timeoutMs").isMissingNode(),
             "timeoutMs must be absent or null when not configured");
     }
@@ -2730,12 +2730,12 @@ class PipelineProtoGeneratorTest {
         assertTrue(Files.exists(manifestPath));
         assertTrue(Files.exists(outputDir.resolve("my-shared-types.proto")));
 
-        JsonNode manifest = new ObjectMapper().readTree(manifestPath.toFile());
-        assertEquals("my-shared-types.proto", manifest.path("typesProto").asText(),
+        JsonNode manifest = JsonMapper.builder().build().readTree(manifestPath.toFile());
+        assertEquals("my-shared-types.proto", manifest.path("typesProto").asString(),
             "manifest typesProto must reflect the custom types proto name");
 
         JsonNode step = manifest.path("steps").get(0);
-        assertEquals("my-shared-types.proto", step.path("typesProto").asText(),
+        assertEquals("my-shared-types.proto", step.path("typesProto").asString(),
             "per-step typesProto must match the custom types proto name");
 
         String readme = Files.readString(outputDir.resolve("EXTERNAL-STEP-HOSTS.md"));

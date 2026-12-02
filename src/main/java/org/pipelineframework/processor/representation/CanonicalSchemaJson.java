@@ -3,20 +3,22 @@ package org.pipelineframework.processor.representation;
 import java.util.HashSet;
 import java.util.Set;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.pipelineframework.config.template.PipelineFieldNullability;
 import org.pipelineframework.config.template.PipelineFieldPresence;
 import org.pipelineframework.config.template.PipelineTemplateTypeDefinition;
 import org.pipelineframework.config.template.PipelineTemplateTypeModel;
 import org.pipelineframework.config.template.PipelineTemplateTypeReference;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 /** Deterministic JSON Schema view of the compiler-owned canonical v3 type universe. */
 public final class CanonicalSchemaJson {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JsonMapper.builder().build();
 
     private CanonicalSchemaJson() {
     }
@@ -25,7 +27,7 @@ public final class CanonicalSchemaJson {
         JsonNode schema = schema(model, new PipelineTemplateTypeReference.Named(typeName), new HashSet<>());
         try {
             return JSON.writeValueAsString(schema);
-        } catch (com.fasterxml.jackson.core.JsonProcessingException impossible) {
+        } catch (JacksonException impossible) {
             throw new IllegalStateException("unable to render canonical schema for " + typeName, impossible);
         }
     }
@@ -72,8 +74,8 @@ public final class CanonicalSchemaJson {
                     }
                     if (field.nullability() == PipelineFieldNullability.NULLABLE && value instanceof ObjectNode object) {
                         JsonNode type = object.path("type");
-                        if (type.isTextual()) {
-                            ArrayNode types = JsonNodeFactory.instance.arrayNode().add(type.textValue()).add("null");
+                        if (type.isString()) {
+                            ArrayNode types = JsonNodeFactory.instance.arrayNode().add(type.stringValue()).add("null");
                             object.set("type", types);
                         } else if (object.path("oneOf") instanceof ArrayNode alternatives
                             && !containsNull(alternatives)) {
@@ -116,10 +118,10 @@ public final class CanonicalSchemaJson {
     private static boolean containsNull(ArrayNode alternatives) {
         for (JsonNode alternative : alternatives) {
             JsonNode type = alternative.path("type");
-            if (type.isTextual() && "null".equals(type.textValue())) return true;
+            if (type.isString() && "null".equals(type.stringValue())) return true;
             if (type.isArray()) {
                 for (JsonNode candidate : type) {
-                    if (candidate.isTextual() && "null".equals(candidate.textValue())) return true;
+                    if (candidate.isString() && "null".equals(candidate.stringValue())) return true;
                 }
             }
         }

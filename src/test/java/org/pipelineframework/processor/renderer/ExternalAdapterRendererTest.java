@@ -95,7 +95,7 @@ class ExternalAdapterRendererTest {
 
         // Verify ObjectMapper field is generated
         assertTrue(content.contains("@Inject"), "Should have @Inject annotation");
-        assertTrue(content.contains("import com.fasterxml.jackson.databind.ObjectMapper;"),
+        assertTrue(content.contains("import tools.jackson.databind.ObjectMapper;"),
                 "Should import ObjectMapper");
         assertTrue(content.contains("private ObjectMapper objectMapper"),
                 "Should have ObjectMapper field");
@@ -344,8 +344,8 @@ class ExternalAdapterRendererTest {
             Elements elements = mock(Elements.class);
             TypeElement objectMapperElement = mock(TypeElement.class);
             TypeElement typeReferenceElement = mock(TypeElement.class);
-            when(elements.getTypeElement("com.fasterxml.jackson.databind.ObjectMapper")).thenReturn(objectMapperElement);
-            when(elements.getTypeElement("com.fasterxml.jackson.core.type.TypeReference")).thenReturn(typeReferenceElement);
+            when(elements.getTypeElement("tools.jackson.databind.ObjectMapper")).thenReturn(objectMapperElement);
+            when(elements.getTypeElement("tools.jackson.core.type.TypeReference")).thenReturn(typeReferenceElement);
             return elements;
         }
     }

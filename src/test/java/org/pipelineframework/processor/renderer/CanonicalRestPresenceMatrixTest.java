@@ -3,9 +3,9 @@ package org.pipelineframework.processor.renderer;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
-import com.fasterxml.jackson.databind.JsonMappingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jdk8.Jdk8Module;
+import tools.jackson.databind.DatabindException;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import com.squareup.javapoet.ClassName;
 import java.io.StringWriter;
 import java.net.URI;
@@ -57,7 +57,7 @@ class CanonicalRestPresenceMatrixTest {
         authored.add(source("Nested", "public record Nested(org.pipelineframework.type.CanonicalFieldValue<Child> value) {}"));
         Map<String, CanonicalTransportTypeBinding> bindings = new LinkedHashMap<>();
         Path classes = compile(new PipelineTemplateTypeModel(definitions), authored, bindings);
-        ObjectMapper json = new ObjectMapper().registerModule(new Jdk8Module());
+        ObjectMapper json = JsonMapper.builder().build();
         try (var loader = new URLClassLoader(new java.net.URL[]{classes.toUri().toURL()}, getClass().getClassLoader())) {
             for (boolean optional : new boolean[]{false, true}) {
                 for (boolean nullable : new boolean[]{false, true}) {
@@ -70,7 +70,7 @@ class CanonicalRestPresenceMatrixTest {
                         boolean absent = input.equals("{}");
                         boolean explicitNull = input.contains("null");
                         if ((absent && !optional) || (explicitNull && !nullable)) {
-                            assertThrows(JsonMappingException.class, () -> json.readValue(input, dto), name + " " + input);
+                            assertThrows(DatabindException.class, () -> json.readValue(input, dto), name + " " + input);
                             continue;
                         }
                         Object external = json.readValue(input, dto);
