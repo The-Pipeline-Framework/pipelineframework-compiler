@@ -594,11 +594,13 @@ public final class PipelineBranchingMetadataGenerator {
     private static String stepTokenFromModel(PipelineStepModel model) {
         Optional<String> authored = model.connectorOperationSelection()
             .map(selection -> selection.authoredStepName())
-            .or(() -> model.dynamicOperationSelection().map(selection -> selection.authoredStepName()));
+            .or(() -> model.dynamicOperationSelection().map(selection -> selection.authoredStepName()))
+            .or(() -> model.parallelContract().map(org.pipelineframework.config.parallel.ParallelForkJoinContract::stepName));
         if (authored.isPresent()) {
             return authored.orElseThrow();
         }
-        String token = stripTrailingService(model.generatedName());
+        String rawName = model.inlineExpression().isPresent() ? model.serviceName() : model.generatedName();
+        String token = stripTrailingService(rawName);
         return token.startsWith("Process") && token.length() > "Process".length()
             ? token.substring("Process".length())
             : token;

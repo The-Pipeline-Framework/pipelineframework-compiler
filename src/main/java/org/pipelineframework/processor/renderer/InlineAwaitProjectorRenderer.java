@@ -42,6 +42,8 @@ public class InlineAwaitProjectorRenderer {
 
     private static final ClassName AWAIT_PROJECTOR =
         ClassName.get("org.pipelineframework.awaitable", "AwaitCompletionProjector");
+    private static final ClassName AWAIT_METADATA =
+        ClassName.get("org.pipelineframework.awaitable", "AwaitCompletionMetadata");
 
     /**
      * Computes the deterministic generated class name for an inline await completion projector.
@@ -80,6 +82,7 @@ public class InlineAwaitProjectorRenderer {
             .returns(finalOutputType)
             .addParameter(pendingType, contract.pendingParam())
             .addParameter(answerType, contract.answerParam())
+            .addParameter(AWAIT_METADATA, "__tpfMetadata")
             .addStatement("return $L", bodyExpr)
             .build();
 

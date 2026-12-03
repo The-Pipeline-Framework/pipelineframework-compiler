@@ -85,20 +85,50 @@ public final class ParallelJoinPlacementValidator {
                 }
             }
 
-            // 2. Verify anonymous synthetic join records do not cross into a different module/segment.
-            if (contract.syntheticJoin() && i + 1 < models.size()) {
-                PipelineStepModel next = models.get(i + 1);
-                String nextModule = assignments.get(next);
-                if (next.remoteExecution() != null
-                    || (parentModule != null && nextModule != null && !parentModule.equals(nextModule))) {
-                    throw new IllegalStateException(
-                        "Anonymous .par join record '" + contract.joinTypeName()
-                            + "' from step '" + contract.stepName()
-                            + "' cannot cross a remote module/segment boundary ('" + parentModule
-                            + "' -> '" + nextModule
-                            + "'); declare an explicit '-> TargetRecord' on .par or project it locally first");
+            // 2. Verify anonymous synthetic join records do not cross into a different module/segment,
+            // including when carried unchanged through intermediate passthrough steps such as .guard or .tap.
+            if (contract.syntheticJoin()) {
+                for (int j = i + 1; j < models.size(); j++) {
+                    PipelineStepModel candidate = models.get(j);
+                    if (!consumesSyntheticJoin(model, contract, candidate)) {
+                        continue;
+                    }
+                    String candidateModule = assignments.getOrDefault(
+                        candidate, explicitSteps.get(candidate.serviceName()));
+                    if (candidate.remoteExecution() != null
+                        || (parentModule != null && candidateModule != null && !parentModule.equals(candidateModule))) {
+                        throw new IllegalStateException(
+                            "Anonymous .par join record '" + contract.joinTypeName()
+                                + "' from step '" + contract.stepName()
+                                + "' cannot cross a remote module/segment boundary into step '"
+                                + candidate.serviceName() + "' ('" + parentModule
+                                + "' -> '" + candidateModule
+                                + "'); declare an explicit '-> TargetRecord' on .par or project it locally first");
+                    }
                 }
             }
         }
+    }
+
+    private static boolean consumesSyntheticJoin(
+        PipelineStepModel parModel,
+        ParallelForkJoinContract contract,
+        PipelineStepModel candidate
+    ) {
+        if (!Objects.equals(parModel.definition(), candidate.definition())) {
+            return false;
+        }
+        String syntheticType = contract.joinTypeName();
+        if (candidate.inputMapping().canonicalTypeName().map(syntheticType::equals).orElse(false)) {
+            return true;
+        }
+        if (parModel.outboundDomainType() != null
+            && parModel.outboundDomainType().equals(candidate.inboundDomainType())) {
+            return true;
+        }
+        if (candidate.inlineExpression().map(expr -> syntheticType.equals(expr.inputTypeName())).orElse(false)) {
+            return true;
+        }
+        return candidate.parallelContract().map(par -> syntheticType.equals(par.inputTypeName())).orElse(false);
     }
 }

@@ -62,8 +62,6 @@ public class PipelineRuntimeMappingPhase implements PipelineCompilationPhase {
         PipelineRuntimeMappingResolver resolver =
             new PipelineRuntimeMappingResolver(mapping, ctx.getProcessingEnv());
         PipelineRuntimeMappingResolution resolution = resolver.resolve(ctx.getStepModels());
-        org.pipelineframework.processor.mapping.ParallelJoinPlacementValidator.validate(
-            ctx.getStepModels(), mapping, resolution);
         ctx.setRuntimeMappingResolution(resolution);
 
         String moduleName = ctx.getModuleName();
@@ -78,6 +76,9 @@ public class PipelineRuntimeMappingPhase implements PipelineCompilationPhase {
             ctx.setPlacementModel(new PipelinePlacementResolver().resolve(ctx));
             return;
         }
+
+        org.pipelineframework.processor.mapping.ParallelJoinPlacementValidator.validate(
+            ctx.getStepModels(), mapping, resolution);
 
         int originalCount = ctx.getStepModels().size();
         List<PipelineStepModel> filtered = ctx.getStepModels().stream()

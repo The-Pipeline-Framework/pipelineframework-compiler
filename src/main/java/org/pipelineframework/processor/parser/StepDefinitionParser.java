@@ -1446,7 +1446,10 @@ public class StepDefinitionParser {
             declared.add(StepExecutionShape.INTERNAL);
         }
         if (declared.size() > 1) {
-            throw new IllegalStateException("execution form conflicts must be diagnosed before selection: " + declared);
+            String message = "Skipping step '" + name + "': conflicting execution forms declared: " + declared;
+            LOG.warn(message);
+            report(Diagnostic.Kind.ERROR, message);
+            return Optional.empty();
         }
         StepExecutionShape selected = declared.isEmpty() ? StepExecutionShape.INTERNAL : declared.getFirst();
         Optional<StepKind> authoredKind = switch (isBlank(rawKind) ? "" : rawKind.toLowerCase(Locale.ROOT)) {

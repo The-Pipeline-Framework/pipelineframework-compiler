@@ -18,10 +18,17 @@ package org.pipelineframework.processor;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import javax.tools.Diagnostic;
+import javax.tools.DiagnosticCollector;
+import javax.tools.JavaFileObject;
+import javax.tools.ToolProvider;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -37,6 +44,17 @@ import org.pipelineframework.config.pipeline.PipelineYamlConfig;
 import org.pipelineframework.config.pipeline.PipelineYamlConfigLoader;
 import org.pipelineframework.config.template.PipelineTemplateConfig;
 import org.pipelineframework.config.template.PipelineTemplateConfigLoader;
+import org.pipelineframework.config.template.PipelineTemplateRemoteTarget;
+import org.pipelineframework.config.template.PipelineTemplateStepExecution;
+import org.pipelineframework.connector.ConnectorBindingName;
+import org.pipelineframework.connector.ConnectorOperationCallbackDescriptor;
+import org.pipelineframework.connector.ConnectorOperationIdentity;
+import org.pipelineframework.connector.ConnectorOperationKind;
+import org.pipelineframework.connector.ConnectorOperationTypeContract;
+import org.pipelineframework.connector.ConnectorProviderId;
+import org.pipelineframework.processor.composition.PipelineReference;
+import org.pipelineframework.processor.ir.ConnectorOperationSelection;
+import org.pipelineframework.processor.ir.DeferredCompletionSelection;
 import org.pipelineframework.processor.ir.DeploymentRole;
 import org.pipelineframework.processor.ir.ExecutionMode;
 import org.pipelineframework.processor.ir.GenerationTarget;
@@ -49,7 +67,11 @@ import org.pipelineframework.processor.ir.TypeMapping;
 import org.pipelineframework.processor.mapping.ParallelJoinPlacementValidator;
 import org.pipelineframework.processor.mapping.PipelineRuntimeMapping;
 import org.pipelineframework.processor.mapping.PipelineRuntimeMappingResolution;
+import org.pipelineframework.processor.parser.ParsedPipelineDefinitionCatalog;
 import org.pipelineframework.processor.parser.StepDefinitionParser;
+import org.pipelineframework.processor.phase.ModelExtractionPhase;
+import org.pipelineframework.processor.phase.PipelineRuntimeMappingPhase;
+import org.pipelineframework.processor.renderer.CommandClientStepRenderer;
 import org.pipelineframework.processor.renderer.GenerationContext;
 import org.pipelineframework.processor.renderer.InlineAwaitProjectorRenderer;
 import org.pipelineframework.processor.renderer.ParallelJoinStepRenderer;
@@ -375,5 +397,562 @@ class TplSlices2And3CompilerTest {
             assertTrue(hostFile.contains("/tpf/functions/score-order"), "Foreign arm function missing for " + target);
             assertTrue(hostFile.contains("/tpf/connector/query/readSpec"), "Polyglot connector query arm missing for " + target);
         }
+    }
+
+    @Test
+    void commandCallbackWithInlineProjectorEmitsProjectorClassAndCompilesAllGeneratedJavaWithJavac() throws Exception {
+        String tpl = """
+            module com.example.compiled
+            app "CompiledSlices" via local on compute
+
+            record FeatureReq { repo: string, featureKey: string, score: decimal, note?: string }
+            record SpecInfo { title: string }
+            record BranchInfo { branch: string }
+            record Brief { title: string, branch: string, label: string }
+            record CallbackAnswer { approved: bool, reason?: string }
+            record FinalReceipt { title: string, status: string }
+
+            pipeline main: FeatureReq -> Brief {
+              .guard(it.score > 0.00, reject = {
+                code: "BAD_SCORE",
+                reason: concat("invalid ", it.featureKey)
+              }) as "Validate request"
+              .par {
+                spec = .project -> SpecInfo { title = concat("Spec: ", it.featureKey) },
+                branch = .map(com.example.compiled.service.FetchBranchService) -> BranchInfo
+              } as "Fetch context"
+              .project -> Brief {
+                title = it.spec.title,
+                branch = it.branch.branch,
+                label = "ready"
+              } as "Assemble brief"
+            }
+            """;
+
+        Path tplPath = tempDir.resolve("compiled.tpl");
+        Files.writeString(tplPath, tpl);
+
+        PipelineTemplateConfig template = new PipelineTemplateConfigLoader().load(tplPath);
+        PipelineYamlConfig yaml = new PipelineYamlConfigLoader().load(tplPath);
+        List<StepDefinition> stepDefs = new StepDefinitionParser().parseStepDefinitions(tplPath);
+        assertEquals(3, stepDefs.size());
+
+        // Run real ModelExtractionPhase over the parsed StepDefinitions.
+        PipelineCompilationContext extractionCtx = new PipelineCompilationContext(null, null);
+        extractionCtx.setPipelineTemplateConfig(template);
+        extractionCtx.setStepDefinitions(stepDefs);
+        extractionCtx.setParsedPipelineDefinitionCatalog(new ParsedPipelineDefinitionCatalog(stepDefs, Map.of()));
+        extractionCtx.setTransportMode(PipelineTransport.LOCAL);
+        new ModelExtractionPhase().execute(extractionCtx);
+
+        List<PipelineStepModel> extracted = extractionCtx.getStepModels();
+        assertEquals(3, extracted.size());
+        PipelineStepModel guardModel = extracted.get(0);
+        PipelineStepModel parModel = extracted.get(1);
+        PipelineStepModel projectModel = extracted.get(2);
+        ParallelForkJoinContract parContract = parModel.parallelContract().orElseThrow();
+
+        Path genDir = tempDir.resolve("javac-src");
+        Files.createDirectories(genDir);
+        GenerationContext renderCtx = new GenerationContext(
+            null, null, null, genDir, DeploymentRole.ORCHESTRATOR_CLIENT, Set.of(), null, null,
+            PipelineTransport.LOCAL, "com.example.compiled", null, true, Optional.of(template.typeModel()));
+
+        new PureExpressionStepRenderer().render(guardModel, renderCtx);
+        new ParallelJoinStepRenderer().render(parModel, renderCtx);
+        new PureExpressionStepRenderer().render(projectModel, renderCtx);
+
+        // Also render a Command callback step with an inline completion projector to prove
+        // CommandClientStepRenderer writes the inline projector class alongside the command client step.
+        InlineAwaitProjectorContract callbackProjectorContract = InlineAwaitProjectorContract.of(
+            "req",
+            "ans",
+            "FeatureReq",
+            "CallbackAnswer",
+            "FinalReceipt",
+            new org.pipelineframework.config.expression.PureExpr.RecordConstruct(
+                "FinalReceipt",
+                Map.of(
+                    "title", new org.pipelineframework.config.expression.PureExpr.FieldAccess(
+                        new org.pipelineframework.config.expression.PureExpr.VarRef("req"), "featureKey"),
+                    "status", new org.pipelineframework.config.expression.PureExpr.Coalesce(
+                        new org.pipelineframework.config.expression.PureExpr.FieldAccess(
+                            new org.pipelineframework.config.expression.PureExpr.VarRef("ans"), "reason"),
+                        new org.pipelineframework.config.expression.PureExpr.StringLit("ok")))));
+        ClassName callbackProjectorClass = InlineAwaitProjectorRenderer.classNameFor("com.example.compiled", "DispatchApproval");
+        ConnectorOperationSelection opSelection = new ConnectorOperationSelection(
+            new PipelineReference("$root"),
+            "DispatchApproval",
+            "DispatchApprovalService",
+            ConnectorBindingName.of("approval"),
+            new ConnectorOperationIdentity(ConnectorProviderId.of("demo.provider"), "dispatch", ConnectorOperationKind.COMMAND, 1),
+            1,
+            Map.of(),
+            Optional.empty(),
+            Optional.of(new ConnectorOperationSelection.CommandSelection(
+                ClassName.get("com.example.compiled.domain", "StubCommandIdGenerator"),
+                org.pipelineframework.command.CommandDuplicatePolicy.FAIL,
+                new org.pipelineframework.connector.CommandPolicy(
+                    false, false, false, Optional.empty(), Optional.empty(), false))));
+        DeferredCompletionSelection.ResolvedConnectorCallback resolvedCallback =
+            new DeferredCompletionSelection.ResolvedConnectorCallback(
+                new ConnectorOperationCallbackDescriptor(
+                    "completed",
+                    new ConnectorOperationTypeContract("CallbackAnswer", Optional.empty()),
+                    true),
+                opSelection,
+                ClassName.get("com.example.compiled.domain", "StubEndpointResolver"),
+                ClassName.get("com.example.compiled.domain", "StubAuthenticator"));
+        DeferredCompletionSelection callbackCompletion = new DeferredCompletionSelection(
+            ClassName.get("com.example.compiled.domain", "FinalReceipt"),
+            "FinalReceipt",
+            Optional.of("CallbackAnswer"),
+            Duration.ofMinutes(5),
+            List.of(),
+            "signedResumeToken",
+            "",
+            Map.of(),
+            Optional.of(ClassName.get("com.example.compiled.domain", "CallbackAnswer")),
+            Optional.of(callbackProjectorClass),
+            Optional.of(resolvedCallback),
+            false)
+            .withInlineProjector(Optional.of(callbackProjectorContract));
+        PipelineStepModel commandCallbackModel = new PipelineStepModel.Builder()
+            .serviceName("DispatchApprovalService")
+            .generatedName("DispatchApprovalService")
+            .servicePackage("com.example.compiled")
+            .serviceClassName(ClassName.get("org.pipelineframework.command", "CommandStepDescriptor"))
+            .deferredCompletionSelection(Optional.of(callbackCompletion))
+            .inputMapping(TypeMapping.canonical(ClassName.get("com.example.compiled.domain", "FeatureReq"), "FeatureReq"))
+            .outputMapping(TypeMapping.canonical(ClassName.get("com.example.compiled.domain", "SpecInfo"), "SpecInfo"))
+            .streamingShape(StreamingShape.UNARY_UNARY)
+            .enabledTargets(Set.of(GenerationTarget.COMMAND_CLIENT_STEP))
+            .executionMode(ExecutionMode.DEFAULT)
+            .deploymentRole(DeploymentRole.ORCHESTRATOR_CLIENT)
+            .cacheKeyGenerator(ClassName.get("com.example.compiled.domain", "StubCommandIdGenerator"))
+            .build();
+        new CommandClientStepRenderer().renderWithDescriptorMetadata(commandCallbackModel, renderCtx);
+
+        Path callbackCmdFile = genDir.resolve("com/example/compiled/pipeline/DispatchApprovalCommandClientStep.java");
+        Path callbackProjFile = genDir.resolve("com/example/compiled/pipeline/DispatchApprovalInlineAwaitProjector.java");
+        assertTrue(Files.exists(callbackCmdFile), "CommandClientStep must be generated");
+        assertTrue(Files.exists(callbackProjFile), "Inline projector for callback Command step must be generated");
+        assertTrue(Files.readString(callbackCmdFile).contains("new DispatchApprovalInlineAwaitProjector()"));
+        // Remove the command client itself before javac because CommandStepSupport/CommandDeferredCompletionSupport
+        // live in pipelineframework-runtime rather than compiler test classpath; keep its generated inline projector!
+        Files.delete(callbackCmdFile);
+
+        // Write real domain records, arm service bean, and compile-only runtime/CDI stubs.
+        Map<String, String> supportSources = new LinkedHashMap<>();
+        supportSources.put("com/example/compiled/domain/FeatureReq.java",
+            "package com.example.compiled.domain;\n"
+                + "import java.math.BigDecimal;\n"
+                + "import org.pipelineframework.type.CanonicalFieldValue;\n"
+                + "public record FeatureReq(String repo, String featureKey, BigDecimal score, CanonicalFieldValue<String> note) {}\n");
+        supportSources.put("com/example/compiled/domain/SpecInfo.java",
+            "package com.example.compiled.domain; public record SpecInfo(String title) {}\n");
+        supportSources.put("com/example/compiled/domain/BranchInfo.java",
+            "package com.example.compiled.domain; public record BranchInfo(String branch) {}\n");
+        supportSources.put("com/example/compiled/domain/" + parContract.joinTypeName() + ".java",
+            "package com.example.compiled.domain; public record " + parContract.joinTypeName()
+                + "(SpecInfo spec, BranchInfo branch) {}\n");
+        supportSources.put("com/example/compiled/domain/Brief.java",
+            "package com.example.compiled.domain; public record Brief(String title, String branch, String label) {}\n");
+        supportSources.put("com/example/compiled/domain/CallbackAnswer.java",
+            "package com.example.compiled.domain;\n"
+                + "import org.pipelineframework.type.CanonicalFieldValue;\n"
+                + "public record CallbackAnswer(boolean approved, CanonicalFieldValue<String> reason) {}\n");
+        supportSources.put("com/example/compiled/domain/FinalReceipt.java",
+            "package com.example.compiled.domain; public record FinalReceipt(String title, String status) {}\n");
+        supportSources.put("com/example/compiled/service/FetchBranchService.java",
+            "package com.example.compiled.service;\n"
+                + "import com.example.compiled.domain.BranchInfo;\n"
+                + "import com.example.compiled.domain.FeatureReq;\n"
+                + "import io.smallrye.mutiny.Uni;\n"
+                + "public class FetchBranchService {\n"
+                + "  public Uni<BranchInfo> process(FeatureReq input) { return Uni.createFrom().item(new BranchInfo(\"feat/\" + input.featureKey())); }\n"
+                + "}\n");
+        supportSources.put("io/quarkus/arc/Unremovable.java",
+            "package io.quarkus.arc; public @interface Unremovable {}");
+        supportSources.put("jakarta/enterprise/context/Dependent.java",
+            "package jakarta.enterprise.context; public @interface Dependent {}");
+        supportSources.put("jakarta/inject/Inject.java",
+            "package jakarta.inject; public @interface Inject {}");
+        supportSources.put("org/pipelineframework/step/Configurable.java",
+            "package org.pipelineframework.step; public interface Configurable { default boolean shouldRetry(Throwable failure) { return true; } }");
+        supportSources.put("org/pipelineframework/step/ConfigurableStep.java",
+            "package org.pipelineframework.step; public abstract class ConfigurableStep implements Configurable {}");
+        supportSources.put("org/pipelineframework/step/StepOneToOne.java",
+            "package org.pipelineframework.step; public interface StepOneToOne<I, O> extends Configurable { io.smallrye.mutiny.Uni<O> applyOneToOne(I in); }");
+        supportSources.put("org/pipelineframework/runtime/parallel/ParallelJoinSupport.java",
+            "package org.pipelineframework.runtime.parallel;\n"
+                + "import io.smallrye.mutiny.Uni;\n"
+                + "import java.util.List;\n"
+                + "import java.util.Map;\n"
+                + "import java.util.function.Function;\n"
+                + "public final class ParallelJoinSupport {\n"
+                + "  public record ParallelArm<I, O>(String armName, Function<I, Uni<O>> executor) {}\n"
+                + "  public static <I, O> Uni<O> combineAll(String parentStepId, I input, List<ParallelArm<I, ?>> arms, Function<Map<String, Object>, O> joiner) {\n"
+                + "    return Uni.createFrom().nullItem();\n"
+                + "  }\n"
+                + "}\n");
+
+        for (var entry : supportSources.entrySet()) {
+            Path p = genDir.resolve(entry.getKey());
+            Files.createDirectories(p.getParent());
+            Files.writeString(p, entry.getValue());
+        }
+
+        var compiler = ToolProvider.getSystemJavaCompiler();
+        var diagnostics = new DiagnosticCollector<JavaFileObject>();
+        Path classesDir = Files.createDirectories(tempDir.resolve("javac-classes"));
+        try (var manager = compiler.getStandardFileManager(diagnostics, null, null);
+             var walk = Files.walk(genDir)) {
+            List<Path> javaFiles = walk.filter(path -> path.toString().endsWith(".java")).toList();
+            assertTrue(javaFiles.size() >= 10, "Expected generated steps + projector + support sources");
+            var units = manager.getJavaFileObjectsFromPaths(javaFiles);
+            boolean ok = compiler.getTask(
+                null, manager, diagnostics,
+                List.of("-proc:none", "-classpath", System.getProperty("java.class.path"), "-d", classesDir.toString()),
+                null, units).call();
+            assertTrue(ok, () -> "Generated TPL Slice 2/3 Java failed to compile: " + diagnostics.getDiagnostics());
+        }
+    }
+
+    @Test
+    void rejectsAnonymousSyntheticParJoinCrossingModuleBoundaryThroughGuard() throws Exception {
+        String tpl = """
+            module com.example.guardpar
+            app "GuardPar" via local on compute
+
+            record Req { id: string }
+            record Left { a: string }
+            record Right { b: string }
+            record Out { a: string, b: string }
+
+            pipeline main: Req -> Out {
+              .par {
+                left = .project -> Left { a = it.id },
+                right = .project -> Right { b = it.id }
+              } as "Fetch both"
+              .guard(it.left.a != "", reject = {
+                code: "EMPTY",
+                reason: "empty left"
+              }) as "Verify join"
+              .project -> Out {
+                a = it.left.a,
+                b = it.right.b
+              } as "Assemble out"
+            }
+            """;
+
+        Path tplPath = tempDir.resolve("guardpar.tpl");
+        Files.writeString(tplPath, tpl);
+        PipelineYamlConfig yaml = new PipelineYamlConfigLoader().load(tplPath);
+        ParallelForkJoinContract parContract = yaml.steps().get(0).parallel().orElseThrow();
+        InlineStepContract guardContract = yaml.steps().get(1).inlineExpression().orElseThrow();
+        InlineStepContract projectContract = yaml.steps().get(2).inlineExpression().orElseThrow();
+
+        ClassName joinClass = ClassName.get("com.example.guardpar.domain", parContract.joinTypeName());
+        PipelineStepModel parModel = new PipelineStepModel.Builder()
+            .serviceName("FetchBoth")
+            .generatedName("FetchBoth")
+            .servicePackage("com.example.guardpar")
+            .serviceClassName(ClassName.get("com.example.guardpar.pipeline", "FetchBothParallelJoinStep"))
+            .inputMapping(TypeMapping.canonical(ClassName.get("com.example.guardpar.domain", "Req"), "Req"))
+            .outputMapping(TypeMapping.canonical(joinClass, parContract.joinTypeName()))
+            .streamingShape(StreamingShape.UNARY_UNARY)
+            .enabledTargets(Set.of(GenerationTarget.PARALLEL_JOIN_STEP))
+            .executionMode(ExecutionMode.DEFAULT)
+            .deploymentRole(DeploymentRole.ORCHESTRATOR_CLIENT)
+            .parallelContract(Optional.of(parContract))
+            .build();
+        PipelineStepModel guardModel = new PipelineStepModel.Builder()
+            .serviceName("VerifyJoin")
+            .generatedName("VerifyJoin")
+            .servicePackage("com.example.guardpar")
+            .serviceClassName(ClassName.get("com.example.guardpar.pipeline", "VerifyJoinExpressionStep"))
+            .inputMapping(TypeMapping.canonical(joinClass, parContract.joinTypeName()))
+            .outputMapping(TypeMapping.canonical(joinClass, parContract.joinTypeName()))
+            .streamingShape(StreamingShape.UNARY_UNARY)
+            .enabledTargets(Set.of(GenerationTarget.EXPRESSION_STEP))
+            .executionMode(ExecutionMode.DEFAULT)
+            .deploymentRole(DeploymentRole.ORCHESTRATOR_CLIENT)
+            .inlineExpression(Optional.of(guardContract))
+            .build();
+        PipelineStepModel consumerModel = new PipelineStepModel.Builder()
+            .serviceName("AssembleOut")
+            .generatedName("AssembleOut")
+            .servicePackage("com.example.guardpar")
+            .serviceClassName(ClassName.get("com.example.guardpar.pipeline", "AssembleOutExpressionStep"))
+            .inputMapping(TypeMapping.canonical(joinClass, parContract.joinTypeName()))
+            .outputMapping(TypeMapping.canonical(ClassName.get("com.example.guardpar.domain", "Out"), "Out"))
+            .streamingShape(StreamingShape.UNARY_UNARY)
+            .enabledTargets(Set.of(GenerationTarget.EXPRESSION_STEP))
+            .executionMode(ExecutionMode.DEFAULT)
+            .deploymentRole(DeploymentRole.ORCHESTRATOR_CLIENT)
+            .inlineExpression(Optional.of(projectContract))
+            .build();
+
+        PipelineRuntimeMapping mapping = new PipelineRuntimeMapping(
+            PipelineRuntimeMapping.Layout.MODULAR,
+            PipelineRuntimeMapping.Validation.STRICT,
+            PipelineRuntimeMapping.Defaults.defaultValues(),
+            Map.of(), Map.of(),
+            Map.of("Fetch both", "mod-a", "Verify join", "mod-a", "Assemble out", "mod-b"),
+            Map.of());
+        PipelineRuntimeMappingResolution resolution = new PipelineRuntimeMappingResolution(
+            Map.of(parModel, "mod-a", guardModel, "mod-a", consumerModel, "mod-b"),
+            Map.of(), Map.of(), List.of(), List.of(), Set.of("mod-a", "mod-b"));
+
+        IllegalStateException ex = assertThrows(IllegalStateException.class,
+            () -> ParallelJoinPlacementValidator.validate(List.of(parModel, guardModel, consumerModel), mapping, resolution));
+        assertTrue(ex.getMessage().contains("Anonymous .par join record"), ex.getMessage());
+        assertTrue(ex.getMessage().contains("AssembleOut"), ex.getMessage());
+
+        // Remote consumer after a local guard must also be rejected.
+        PipelineStepModel remoteConsumer = consumerModel.toBuilder()
+            .remoteExecution(new PipelineTemplateStepExecution(
+                "REMOTE", "op-1", "PROTOBUF_HTTP_V1", 5000,
+                new PipelineTemplateRemoteTarget("http://remote/step", null)))
+            .build();
+        PipelineRuntimeMappingResolution sameModRemoteRes = new PipelineRuntimeMappingResolution(
+            Map.of(parModel, "mod-a", guardModel, "mod-a", remoteConsumer, "mod-a"),
+            Map.of(), Map.of(), List.of(), List.of(), Set.of("mod-a"));
+        assertThrows(IllegalStateException.class,
+            () -> ParallelJoinPlacementValidator.validate(List.of(parModel, guardModel, remoteConsumer), mapping, sameModRemoteRes));
+
+        // Once projected locally to named Out in mod-a, a downstream step consuming Out in mod-b is valid!
+        PipelineStepModel downstream = new PipelineStepModel.Builder()
+            .serviceName("PublishOut")
+            .generatedName("PublishOut")
+            .servicePackage("com.example.guardpar")
+            .serviceClassName(ClassName.get("com.example.guardpar.pipeline", "PublishOutExpressionStep"))
+            .inputMapping(TypeMapping.canonical(ClassName.get("com.example.guardpar.domain", "Out"), "Out"))
+            .outputMapping(TypeMapping.canonical(ClassName.get("com.example.guardpar.domain", "Out"), "Out"))
+            .streamingShape(StreamingShape.UNARY_UNARY)
+            .enabledTargets(Set.of(GenerationTarget.EXPRESSION_STEP))
+            .executionMode(ExecutionMode.DEFAULT)
+            .deploymentRole(DeploymentRole.ORCHESTRATOR_CLIENT)
+            .build();
+        PipelineRuntimeMappingResolution validRes = new PipelineRuntimeMappingResolution(
+            Map.of(parModel, "mod-a", guardModel, "mod-a", consumerModel, "mod-a", downstream, "mod-b"),
+            Map.of(), Map.of(), List.of(), List.of(), Set.of("mod-a", "mod-b"));
+        assertDoesNotThrow(() -> ParallelJoinPlacementValidator.validate(
+            List.of(parModel, guardModel, consumerModel, downstream), mapping, validRes));
+    }
+
+    @Test
+    void conflictingParallelAndExpressionStepFormsReportErrorWithoutAbortingCatalogue() throws Exception {
+        String validTpl = """
+            module com.example.conflict
+            app "ConflictTest" via local on compute
+            record Req { id: string }
+            record Left { a: string }
+            record Right { b: string }
+            record Out { a: string, b: string }
+            pipeline main: Req -> Out {
+              .par {
+                left = .project -> Left { a = it.id },
+                right = .project -> Right { b = it.id }
+              } as "Conflicting step"
+              .project -> Out {
+                a = it.left.a,
+                b = it.right.b
+              } as "Valid projection"
+            }
+            """;
+        // Lower valid .tpl to canonical v3 YAML map, then inject an inlineExpression onto the parallel step
+        // to trigger a genuine execution-form conflict (EXPRESSION + PARALLEL) during catalogue parsing.
+        Path baseTpl = tempDir.resolve("base-conflict.tpl");
+        Files.writeString(baseTpl, validTpl);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> lowered = new LinkedHashMap<>(
+            (Map<String, Object>) new org.pipelineframework.config.pipeline.PipelineYamlDocumentLoader().load(baseTpl));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> steps = (List<Map<String, Object>>) lowered.get("steps");
+        steps.get(0).put("inlineExpression", steps.get(1).get("inlineExpression"));
+
+        Path yamlPath = tempDir.resolve("conflict.yaml");
+        Files.writeString(yamlPath, new org.yaml.snakeyaml.Yaml().dump(lowered));
+
+        List<String> errors = new ArrayList<>();
+        List<StepDefinition> defs = assertDoesNotThrow(() ->
+            new StepDefinitionParser((kind, message) -> {
+                if (kind == Diagnostic.Kind.ERROR) {
+                    errors.add(message);
+                }
+            }).parseStepDefinitions(yamlPath));
+        assertEquals(1, defs.size(), "Conflicting step should be skipped while preserving valid sibling steps");
+        assertEquals("Valid projection", defs.get(0).name());
+        assertTrue(errors.stream().anyMatch(msg -> msg.contains("conflicting execution forms")),
+            "Expected step diagnostic for conflicting execution forms, got: " + errors);
+    }
+
+    @Test
+    void localPipelineDefinitionsWithSameExpressionOrParallelStepNameQualifyGeneratedClasses() throws Exception {
+        String tpl = """
+            module com.example.multidef
+            app "MultiDef" via rest on compute
+
+            record Req { id: string }
+            record Left { a: string }
+            record Right { b: string }
+            record Out { a: string, b: string }
+
+            pipeline branchA: Req -> Out {
+              .par {
+                left = .project -> Left { a = it.id },
+                right = .project -> Right { b = concat("a-", it.id) }
+              } as "Fetch context"
+              .project -> Out {
+                a = it.left.a,
+                b = it.right.b
+              } as "Project result"
+            }
+
+            pipeline branchB: Req -> Out {
+              .par {
+                left = .project -> Left { a = it.id },
+                right = .project -> Right { b = concat("b-", it.id) }
+              } as "Fetch context"
+              .project -> Out {
+                a = it.left.a,
+                b = it.right.b
+              } as "Project result"
+            }
+
+            pipeline main: Req -> Out {
+              .par {
+                left = .project -> Left { a = it.id },
+                right = .project -> Right { b = concat("m-", it.id) }
+              } as "Fetch context"
+              .project -> Out {
+                a = it.left.a,
+                b = it.right.b
+              } as "Project result"
+            }
+            """;
+
+        Path tplPath = tempDir.resolve("multidef.tpl");
+        Files.writeString(tplPath, tpl);
+
+        PipelineTemplateConfig template = new PipelineTemplateConfigLoader().load(tplPath);
+        ParsedPipelineDefinitionCatalog catalog = new StepDefinitionParser().parseDefinitionCatalog(tplPath);
+
+        PipelineCompilationContext ctx = new PipelineCompilationContext(null, null);
+        ctx.setPipelineTemplateConfig(template);
+        ctx.setStepDefinitions(catalog.rootSteps());
+        ctx.setParsedPipelineDefinitionCatalog(catalog);
+        ctx.setTransportMode(PipelineTransport.REST);
+        new ModelExtractionPhase().execute(ctx);
+
+        List<String> parClasses = ctx.getStepModels().stream()
+            .filter(m -> m.enabledTargets().contains(GenerationTarget.PARALLEL_JOIN_STEP))
+            .map(m -> ParallelJoinStepRenderer.classNameFor(m).canonicalName())
+            .toList();
+        List<String> exprClasses = ctx.getStepModels().stream()
+            .filter(m -> m.enabledTargets().contains(GenerationTarget.EXPRESSION_STEP))
+            .map(m -> PureExpressionStepRenderer.classNameFor(m).canonicalName())
+            .toList();
+
+        assertEquals(3, parClasses.size());
+        assertEquals(3, Set.copyOf(parClasses).size(), "Parallel generated classes must be unique across local definitions: " + parClasses);
+        assertEquals(3, exprClasses.size());
+        assertEquals(3, Set.copyOf(exprClasses).size(), "Expression generated classes must be unique across local definitions: " + exprClasses);
+        assertTrue(parClasses.stream().anyMatch(name -> name.endsWith(".ProcessFetchContextParallelJoinStep")),
+            "Root definition keeps clean unqualified class name: " + parClasses);
+        assertTrue(parClasses.stream().filter(name -> name.contains("Def")).count() == 2,
+            "Non-root local definitions must receive definition-qualified names: " + parClasses);
+
+        // Two expression steps inside the same definition normalizing to the same class name must fail even under REST.
+        String duplicateInSameDef = """
+            module com.example.dupexpr
+            app "DupExpr" via rest on compute
+            record Req { id: string }
+            pipeline main: Req -> Req {
+              .project -> Req { id = it.id } as "Normalize item"
+              .project -> Req { id = it.id } as "Normalize-item"
+            }
+            """;
+        Path dupPath = tempDir.resolve("dupexpr.tpl");
+        Files.writeString(dupPath, duplicateInSameDef);
+        PipelineTemplateConfig dupTemplate = new PipelineTemplateConfigLoader().load(dupPath);
+        ParsedPipelineDefinitionCatalog dupCatalog = new StepDefinitionParser().parseDefinitionCatalog(dupPath);
+        PipelineCompilationContext dupCtx = new PipelineCompilationContext(null, null);
+        dupCtx.setPipelineTemplateConfig(dupTemplate);
+        dupCtx.setStepDefinitions(dupCatalog.rootSteps());
+        dupCtx.setParsedPipelineDefinitionCatalog(dupCatalog);
+        dupCtx.setTransportMode(PipelineTransport.REST);
+
+        IllegalStateException dupEx = assertThrows(IllegalStateException.class,
+            () -> new ModelExtractionPhase().execute(dupCtx));
+        assertTrue(dupEx.getMessage().contains("share generated class"), dupEx.getMessage());
+    }
+
+    @Test
+    void nonStrictRuntimeMappingWithoutPipelineModuleSkipsParallelJoinPlacementValidation() throws Exception {
+        String tpl = """
+            module com.example.nonstrict
+            app "NonStrict" via local on compute
+
+            record Req { id: string }
+            record Left { a: string }
+            record Right { b: string }
+            record Out { a: string, b: string }
+
+            pipeline main: Req -> Out {
+              .par {
+                left = .project -> Left { a = it.id },
+                right = .project -> Right { b = it.id }
+              } as "Fetch both"
+              .project -> Out {
+                a = it.left.a,
+                b = it.right.b
+              } as "Assemble out"
+            }
+            """;
+        Path tplPath = tempDir.resolve("nonstrict.tpl");
+        Files.writeString(tplPath, tpl);
+        PipelineYamlConfig yaml = new PipelineYamlConfigLoader().load(tplPath);
+        ParallelForkJoinContract parContract = yaml.steps().get(0).parallel().orElseThrow();
+        String armStepName = parContract.arms().get(0).steps().get(0).get("name").toString();
+
+        PipelineStepModel parModel = new PipelineStepModel.Builder()
+            .serviceName("FetchBoth")
+            .generatedName("FetchBoth")
+            .servicePackage("com.example.nonstrict")
+            .serviceClassName(ClassName.get("com.example.nonstrict.pipeline", "FetchBothParallelJoinStep"))
+            .inputMapping(TypeMapping.canonical(ClassName.get("com.example.nonstrict.domain", "Req"), "Req"))
+            .outputMapping(TypeMapping.canonical(
+                ClassName.get("com.example.nonstrict.domain", parContract.joinTypeName()), parContract.joinTypeName()))
+            .streamingShape(StreamingShape.UNARY_UNARY)
+            .enabledTargets(Set.of(GenerationTarget.PARALLEL_JOIN_STEP))
+            .executionMode(ExecutionMode.DEFAULT)
+            .deploymentRole(DeploymentRole.ORCHESTRATOR_CLIENT)
+            .parallelContract(Optional.of(parContract))
+            .build();
+        PipelineRuntimeMapping warnSplitMapping = new PipelineRuntimeMapping(
+            PipelineRuntimeMapping.Layout.MODULAR,
+            PipelineRuntimeMapping.Validation.AUTO,
+            PipelineRuntimeMapping.Defaults.defaultValues(),
+            Map.of(), Map.of(),
+            Map.of("Fetch both", "mod-a", "FetchBoth", "mod-a", armStepName, "mod-b"),
+            Map.of());
+
+        // Without pipeline.module on a non-STRICT mapping, the mapping is ignored and must not throw.
+        PipelineCompilationContext ignoredCtx = new PipelineCompilationContext(null, null);
+        ignoredCtx.setRuntimeMapping(warnSplitMapping);
+        ignoredCtx.setStepModels(List.of(parModel));
+        assertDoesNotThrow(() -> new PipelineRuntimeMappingPhase().execute(ignoredCtx));
+
+        // With pipeline.module configured, the exact same mapping must fail OB-8 placement validation!
+        PipelineCompilationContext activeCtx = new PipelineCompilationContext(null, null);
+        activeCtx.setRuntimeMapping(warnSplitMapping);
+        activeCtx.setModuleName("mod-a");
+        activeCtx.setStepModels(List.of(parModel));
+        IllegalStateException ex = assertThrows(IllegalStateException.class,
+            () -> new PipelineRuntimeMappingPhase().execute(activeCtx));
+        assertTrue(ex.getMessage().contains("cannot split arm"), ex.getMessage());
     }
 }
