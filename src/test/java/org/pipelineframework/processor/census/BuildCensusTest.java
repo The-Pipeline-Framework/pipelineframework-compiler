@@ -265,7 +265,8 @@ class BuildCensusTest {
         var configuration = CensusConfiguration.resolve(options, retained, properties);
         assertEquals(CensusConfiguration.Mode.PREVIEW, configuration.mode());
         assertEquals(temporary.resolve("retained"), configuration.stateDirectory());
-        assertEquals(CensusConfiguration.Mode.OFF, CensusConfiguration.resolve(Map.of(), retained, properties).mode());
+        assertEquals(CensusRelease.ENABLED ? CensusConfiguration.Mode.REPORT : CensusConfiguration.Mode.OFF,
+                CensusConfiguration.resolve(Map.of(), retained, properties).mode());
         retained.put("TPF_CENSUS_MODE", "preview");
         retained.put("TPF_CENSUS_PREVIEW", temporary.resolve("preview.json").toString());
         assertEquals(configuration, CensusConfiguration.resolve(Map.of(), retained, properties));
