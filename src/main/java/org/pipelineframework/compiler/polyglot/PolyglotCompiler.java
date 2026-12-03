@@ -46,6 +46,8 @@ public final class PolyglotCompiler {
 
     public static final String CONTRACT_RELATIVE_PATH = "META-INF/pipeline/pipeline-contract.json";
     public static final String MANIFEST_RELATIVE_PATH = "META-INF/pipeline/polyglot-manifest.json";
+    public static final String REPLAY_TOPOLOGY_RELATIVE_PATH = "META-INF/pipeline/replay-topology.json";
+    public static final String POLYGLOT_STEP_KEY_PREFIX = "polyglot:";
     public static final String POLYGLOT_CONNECTOR_PROVIDER = "polyglot.connector";
 
     private static final String FUNCTION_PATH_PREFIX = "/tpf/functions/";
@@ -213,6 +215,9 @@ public final class PolyglotCompiler {
         List<Path> written = new ArrayList<>();
         written.add(writeFile(outputDirectory.resolve(CONTRACT_RELATIVE_PATH), contractJson));
         written.add(writeFile(outputDirectory.resolve(MANIFEST_RELATIVE_PATH), renderManifestJson(target, plan)));
+        written.add(writeFile(
+            outputDirectory.resolve(REPLAY_TOPOLOGY_RELATIVE_PATH),
+            renderReplayTopologyJson(template, yamlConfig)));
 
         Map<String, String> languageFiles = switch (target) {
             case TYPESCRIPT -> TypeScriptStubRenderer.render(plan);
@@ -224,6 +229,126 @@ public final class PolyglotCompiler {
         }
 
         return new CompileResult(template.appName(), contractVersion, catalogFingerprint, target, written);
+    }
+
+    /**
+     * Renders the canonical {@code META-INF/pipeline/replay-topology.json} document for a class-free
+     * polyglot pipeline so both Quarkus and {@code tpf dev} native replay exporters share one
+     * deterministic topology model.
+     *
+     * @param template loaded template configuration
+     * @param yamlConfig loaded YAML configuration
+     * @return pretty-printed JSON compatible with {@code PipelineReplayTopology}
+     */
+    public static String renderReplayTopologyJson(
+        PipelineTemplateConfig template,
+        PipelineYamlConfig yamlConfig
+    ) {
+        Objects.requireNonNull(template, "template must not be null");
+        Objects.requireNonNull(yamlConfig, "yamlConfig must not be null");
+
+        Map<String, PipelineYamlStep> yamlByToken = new LinkedHashMap<>();
+        for (PipelineYamlStep yamlStep : yamlConfig.steps()) {
+            if (yamlStep != null && yamlStep.name() != null) {
+                yamlByToken.put(normalizeStepToken(yamlStep.name()), yamlStep);
+            }
+        }
+        Map<String, PipelineYamlConnectorBinding> connectors = yamlConfig.connectors() == null
+            ? Map.of()
+            : yamlConfig.connectors();
+
+        String pipelineName = template.appName() == null || template.appName().isBlank()
+            ? "pipeline"
+            : template.appName().trim();
+
+        List<Map<String, Object>> stepsJson = new ArrayList<>(template.steps().size());
+        for (int i = 0; i < template.steps().size(); i++) {
+            PipelineTemplateStep step = template.steps().get(i);
+            PipelineYamlStep yamlStep = yamlByToken.get(normalizeStepToken(step.name()));
+            String kind = yamlStep == null || yamlStep.kind() == null
+                ? "internal"
+                : yamlStep.kind().trim().toLowerCase(Locale.ROOT);
+            String stepId = toKebabCase(step.name());
+            String runtimeStepKey = POLYGLOT_STEP_KEY_PREFIX + stepId;
+            String replayCardinality = toReplayCardinality(normalizeCardinality(step.name(), step.cardinality()));
+
+            String renderRole = "command".equals(kind) ? "command" : "primary";
+            Optional<String> actorKind = resolveReplayActorKind(yamlStep, kind, connectors);
+            boolean deferredCompletion = yamlStep != null && yamlStep.awaitConfig() != null;
+
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("runtimeStepClass", runtimeStepKey);
+            entry.put("step", step.name());
+            entry.put("service", step.name());
+            entry.put("cardinality", replayCardinality);
+            entry.put("index", i);
+            entry.put("sideEffect", false);
+            entry.put("renderRole", renderRole);
+            actorKind.ifPresent(value -> entry.put("actorKind", value));
+            entry.put("deferredCompletion", deferredCompletion);
+            stepsJson.add(entry);
+        }
+
+        List<Map<String, Object>> transitionsJson = new ArrayList<>(Math.max(0, stepsJson.size() - 1));
+        for (int i = 0; i < stepsJson.size() - 1; i++) {
+            Map<String, Object> from = stepsJson.get(i);
+            Map<String, Object> to = stepsJson.get(i + 1);
+            String fromStep = (String) from.get("step");
+            String toStep = (String) to.get("step");
+            Map<String, Object> edge = new LinkedHashMap<>();
+            edge.put("id", fromStep + "->" + toStep);
+            edge.put("fromRuntimeStepClass", from.get("runtimeStepClass"));
+            edge.put("toRuntimeStepClass", to.get("runtimeStepClass"));
+            edge.put("from", fromStep);
+            edge.put("to", toStep);
+            edge.put("fromService", from.get("service"));
+            edge.put("toService", to.get("service"));
+            edge.put("cardinality", from.get("cardinality"));
+            edge.put("relationKind", "primary");
+            transitionsJson.add(edge);
+        }
+
+        Map<String, Object> root = new LinkedHashMap<>();
+        root.put("pipeline", pipelineName);
+        root.put("steps", stepsJson);
+        root.put("transitions", transitionsJson);
+        return PRETTY_GSON.toJson(root) + "\n";
+    }
+
+    private static String toReplayCardinality(String normalizedCardinality) {
+        return switch (normalizedCardinality) {
+            case "ONE_TO_ONE" -> "one-to-one";
+            case "ONE_TO_MANY" -> "one-to-many";
+            case "MANY_TO_ONE" -> "many-to-one";
+            case "MANY_TO_MANY" -> "many-to-many";
+            default -> "one-to-one";
+        };
+    }
+
+    private static Optional<String> resolveReplayActorKind(
+        PipelineYamlStep yamlStep,
+        String kind,
+        Map<String, PipelineYamlConnectorBinding> connectors
+    ) {
+        if (yamlStep == null) {
+            return Optional.empty();
+        }
+        if ("command".equals(kind)) {
+            if (yamlStep.command() != null && !yamlStep.command().isBlank()) {
+                return Optional.of(yamlStep.command().trim());
+            }
+            if (yamlStep.operationSelection().isPresent()) {
+                PipelineYamlOperationSelection sel = yamlStep.operationSelection().orElseThrow();
+                PipelineYamlConnectorBinding binding = connectors.get(sel.using());
+                if (binding != null && binding.provider() != null && !binding.provider().isBlank()) {
+                    return Optional.of(binding.provider().trim());
+                }
+            }
+        }
+        if (yamlStep.awaitConfig() != null && yamlStep.awaitConfig().transport().isPresent()) {
+            return Optional.of(yamlStep.awaitConfig().transport().orElseThrow().type());
+        }
+        return Optional.empty();
     }
 
     /** CLI entrypoint: {@code PolyglotCompiler <typescript|python|php> <pipeline.yaml> <output-directory>}. */
