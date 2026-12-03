@@ -165,11 +165,22 @@ public class PipelineDiscoveryPhase implements PipelineCompilationPhase {
         PipelineTemplateConfig templateConfig;
         PipelineStepConfigLoader.StepConfig stepConfig;
         if (configPath.isPresent()) {
+            Path resolvedConfig = configPath.orElseThrow();
+            if (org.pipelineframework.tpl.TplCompilerFrontend.isTplPath(resolvedConfig)) {
+                try {
+                    var tpl = org.pipelineframework.tpl.TplCompilerFrontend.compile(resolvedConfig);
+                    ctx.setSourceManifest(Optional.of(tpl.sourceManifest()));
+                    ctx.setSourceSpanIndex(tpl.sourceSpans());
+                } catch (org.pipelineframework.tpl.TplDiagnosticException tplError) {
+                    diagnostics.error(tplError.getMessage());
+                    throw tplError;
+                }
+            }
             ClassLoader metadataClassLoader = ConnectorProviderManifestLoader.metadataClassLoader(
                 PipelineDiscoveryPhase.class);
             try (ImportedPipelineSources imported = new BlockDefinitionImporter(
-                metadataClassLoader, applicationBlockManifests(ctx, configPath.orElseThrow()))
-                .importInto(configPath.orElseThrow())) {
+                metadataClassLoader, applicationBlockManifests(ctx, resolvedConfig))
+                .importInto(resolvedConfig)) {
                 Optional<Path> effectiveConfigPath = Optional.of(imported.configPath());
                 ctx.setImportedPipelineDefinitions(imported.definitions());
                 ctx.setEffectivePipelineConfig(new org.pipelineframework.config.pipeline.PipelineYamlConfigLoader(

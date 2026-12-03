@@ -50,6 +50,11 @@ public class PipelineCompilationContext {
     @Setter
     private Optional<Path> originalPipelineConfig = Optional.empty();
     @Setter
+    private Optional<org.pipelineframework.config.source.SourceManifest> sourceManifest = Optional.empty();
+    @Setter
+    private org.pipelineframework.config.source.SourceSpanIndex sourceSpanIndex =
+        org.pipelineframework.config.source.SourceSpanIndex.empty();
+    @Setter
     private Optional<Path> classOutputRoot = Optional.empty();
 
     /** True when the compiler emitted a semantic error, including non-throwing phases. */
