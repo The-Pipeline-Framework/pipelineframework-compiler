@@ -1,0 +1,229 @@
+package org.pipelineframework.processor.phase;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import javax.annotation.processing.AbstractProcessor;
+import javax.annotation.processing.RoundEnvironment;
+import javax.annotation.processing.SupportedAnnotationTypes;
+import javax.annotation.processing.SupportedSourceVersion;
+import javax.lang.model.SourceVersion;
+import javax.lang.model.element.TypeElement;
+import javax.tools.DiagnosticCollector;
+import javax.tools.JavaFileObject;
+import javax.tools.ToolProvider;
+
+import com.squareup.javapoet.ClassName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.pipelineframework.processor.PipelineCompilationContext;
+import org.pipelineframework.processor.PipelineCompilerDiagnostics;
+import org.pipelineframework.processor.PipelineCompilerOptions;
+import org.pipelineframework.processor.ir.AspectPosition;
+import org.pipelineframework.processor.ir.AspectScope;
+import org.pipelineframework.processor.ir.ExecutionMode;
+import org.pipelineframework.processor.ir.PipelineAspectModel;
+import org.pipelineframework.processor.ir.PipelineStepModel;
+import org.pipelineframework.processor.ir.StreamingShape;
+import org.pipelineframework.processor.ir.TypeMapping;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+class StatelessPersistenceEntityValidatorTest {
+
+    @TempDir
+    Path tempDir;
+
+    @Test
+    void acceptsFlatSnapshotEntityUnderStatelessProvider() throws Exception {
+        List<String> errors = runValidatorOnEntity(
+            "FlatPayment",
+            """
+            package com.example.entity;
+            import jakarta.persistence.Entity;
+            @Entity
+            public class FlatPayment {
+                private String id;
+                private String recipient;
+            }
+            """,
+            StatelessPersistenceEntityValidator.STATELESS_PROVIDER_FQCN);
+
+        assertTrue(errors.isEmpty(), () -> "Expected no errors for flat snapshot entity, got: " + errors);
+    }
+
+    @Test
+    void rejectsOneToManyAssociationUnderStatelessProvider() throws Exception {
+        List<String> errors = runValidatorOnEntity(
+            "OrderWithItems",
+            """
+            package com.example.entity;
+            import java.util.List;
+            import jakarta.persistence.Entity;
+            import jakarta.persistence.OneToMany;
+            @Entity
+            public class OrderWithItems {
+                @OneToMany
+                private List<String> items;
+            }
+            """,
+            StatelessPersistenceEntityValidator.STATELESS_PROVIDER_FQCN);
+
+        assertFalse(errors.isEmpty());
+        assertTrue(errors.stream().anyMatch(e -> e.contains("@OneToMany") && e.contains("items")));
+    }
+
+    @Test
+    void rejectsManyToOneCascadeAndLazyFetchUnderStatelessProvider() throws Exception {
+        List<String> errors = runValidatorOnEntity(
+            "OrderWithCustomer",
+            """
+            package com.example.entity;
+            import jakarta.persistence.CascadeType;
+            import jakarta.persistence.Entity;
+            import jakarta.persistence.FetchType;
+            import jakarta.persistence.ManyToOne;
+            import jakarta.persistence.OneToOne;
+            @Entity
+            public class OrderWithCustomer {
+                @ManyToOne(cascade = CascadeType.PERSIST)
+                private Object customer;
+                @OneToOne(fetch = FetchType.LAZY)
+                private Object billing;
+            }
+            """,
+            StatelessPersistenceEntityValidator.STATELESS_PROVIDER_SIMPLE);
+
+        assertTrue(errors.stream().anyMatch(e -> e.contains("@ManyToOne(cascade=...)") && e.contains("customer")));
+        assertTrue(errors.stream().anyMatch(e -> e.contains("@OneToOne(fetch=LAZY)") && e.contains("billing")));
+    }
+
+    @Test
+    void ignoresJpaAssociationsWhenManagedProviderIsSelected() throws Exception {
+        List<String> errors = runValidatorOnEntity(
+            "ManagedOrder",
+            """
+            package com.example.entity;
+            import java.util.List;
+            import jakarta.persistence.Entity;
+            import jakarta.persistence.OneToMany;
+            @Entity
+            public class ManagedOrder {
+                @OneToMany
+                private List<String> items;
+            }
+            """,
+            "org.pipelineframework.plugin.persistence.provider.ReactivePanachePersistenceProvider");
+
+        assertTrue(errors.isEmpty(), () -> "Managed provider should allow @OneToMany, got: " + errors);
+    }
+
+    private List<String> runValidatorOnEntity(
+        String entitySimpleName,
+        String entitySource,
+        String providerClassOption
+    ) throws Exception {
+        Path jpaDir = tempDir.resolve("jakarta/persistence");
+        Path entityDir = tempDir.resolve("com/example/entity");
+        Files.createDirectories(jpaDir);
+        Files.createDirectories(entityDir);
+
+        Files.writeString(jpaDir.resolve("Entity.java"),
+            "package jakarta.persistence; public @interface Entity {}");
+        Files.writeString(jpaDir.resolve("CascadeType.java"),
+            "package jakarta.persistence; public enum CascadeType { ALL, PERSIST, MERGE, REMOVE, REFRESH, DETACH }");
+        Files.writeString(jpaDir.resolve("FetchType.java"),
+            "package jakarta.persistence; public enum FetchType { LAZY, EAGER }");
+        Files.writeString(jpaDir.resolve("OneToMany.java"),
+            "package jakarta.persistence; public @interface OneToMany { CascadeType[] cascade() default {}; FetchType fetch() default FetchType.LAZY; }");
+        Files.writeString(jpaDir.resolve("ManyToMany.java"),
+            "package jakarta.persistence; public @interface ManyToMany { CascadeType[] cascade() default {}; FetchType fetch() default FetchType.LAZY; }");
+        Files.writeString(jpaDir.resolve("ElementCollection.java"),
+            "package jakarta.persistence; public @interface ElementCollection { FetchType fetch() default FetchType.LAZY; }");
+        Files.writeString(jpaDir.resolve("ManyToOne.java"),
+            "package jakarta.persistence; public @interface ManyToOne { CascadeType[] cascade() default {}; FetchType fetch() default FetchType.EAGER; }");
+        Files.writeString(jpaDir.resolve("OneToOne.java"),
+            "package jakarta.persistence; public @interface OneToOne { CascadeType[] cascade() default {}; FetchType fetch() default FetchType.EAGER; }");
+        Files.writeString(entityDir.resolve(entitySimpleName + ".java"), entitySource);
+
+        List<String> capturedErrors = new ArrayList<>();
+        CaptureProcessor processor = new CaptureProcessor(entitySimpleName, providerClassOption, capturedErrors);
+
+        var compiler = ToolProvider.getSystemJavaCompiler();
+        var diagnostics = new DiagnosticCollector<JavaFileObject>();
+        Path outDir = Files.createDirectories(tempDir.resolve("out-" + entitySimpleName));
+        try (var manager = compiler.getStandardFileManager(diagnostics, null, null);
+             var walk = Files.walk(tempDir)) {
+            List<Path> sources = walk.filter(p -> p.toString().endsWith(".java")).toList();
+            var task = compiler.getTask(null, manager, diagnostics,
+                List.of("-d", outDir.toString()), null, manager.getJavaFileObjectsFromPaths(sources));
+            task.setProcessors(List.of(processor));
+            assertTrue(task.call(), () -> "Test fixture compilation failed: " + diagnostics.getDiagnostics());
+        }
+        return capturedErrors;
+    }
+
+    @SupportedAnnotationTypes("*")
+    @SupportedSourceVersion(SourceVersion.RELEASE_21)
+    private static final class CaptureProcessor extends AbstractProcessor {
+        private final String entitySimpleName;
+        private final String providerClassOption;
+        private final List<String> errors;
+        private boolean ran;
+
+        private CaptureProcessor(String entitySimpleName, String providerClassOption, List<String> errors) {
+            this.entitySimpleName = entitySimpleName;
+            this.providerClassOption = providerClassOption;
+            this.errors = errors;
+        }
+
+        @Override
+        public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment roundEnv) {
+            if (ran || roundEnv.processingOver()) {
+                return false;
+            }
+            ran = true;
+            PipelineCompilationContext ctx = mock(PipelineCompilationContext.class);
+            PipelineCompilerDiagnostics diagnostics = mock(PipelineCompilerDiagnostics.class);
+            org.mockito.Mockito.doAnswer(invocation -> {
+                errors.add(invocation.getArgument(0));
+                return null;
+            }).when(diagnostics).error(org.mockito.ArgumentMatchers.anyString());
+
+            when(ctx.getProcessingEnv()).thenReturn(processingEnv);
+            when(ctx.getCompilerDiagnostics()).thenReturn(diagnostics);
+            when(ctx.getCompilerOptions()).thenReturn(new PipelineCompilerOptions(
+                Map.of("persistence.provider.class", providerClassOption)));
+
+            PipelineAspectModel persistenceAspect = new PipelineAspectModel(
+                "persistence",
+                AspectScope.GLOBAL,
+                AspectPosition.AFTER_STEP,
+                0,
+                Map.of("pluginImplementationClass", "org.pipelineframework.plugin.persistence.PersistenceService"));
+            when(ctx.getAspectModels()).thenReturn(List.of(persistenceAspect));
+
+            ClassName entityType = ClassName.get("com.example.entity", entitySimpleName);
+            PipelineStepModel step = new PipelineStepModel.Builder()
+                .serviceName("ProcessPaymentService")
+                .servicePackage("com.example.service")
+                .serviceClassName(ClassName.get("com.example.service", "ProcessPaymentService"))
+                .streamingShape(StreamingShape.UNARY_UNARY)
+                .executionMode(ExecutionMode.DEFAULT)
+                .inputMapping(new TypeMapping(entityType, null, false))
+                .outputMapping(new TypeMapping(entityType, null, false))
+                .enabledTargets(Set.of())
+                .build();
+            when(ctx.getStepModels()).thenReturn(List.of(step));
+
+            new StatelessPersistenceEntityValidator().validate(ctx);
+            return false;
+        }
+    }
+}
