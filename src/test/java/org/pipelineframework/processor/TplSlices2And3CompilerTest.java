@@ -537,12 +537,9 @@ class TplSlices2And3CompilerTest {
         Path callbackProjFile = genDir.resolve("com/example/compiled/pipeline/DispatchApprovalInlineAwaitProjector.java");
         assertTrue(Files.exists(callbackCmdFile), "CommandClientStep must be generated");
         assertTrue(Files.exists(callbackProjFile), "Inline projector for callback Command step must be generated");
-        assertTrue(Files.readString(callbackCmdFile).contains("new DispatchApprovalInlineAwaitProjector()"));
-        // Remove the command client itself before javac because CommandStepSupport/CommandDeferredCompletionSupport
-        // live in pipelineframework-runtime rather than compiler test classpath; keep its generated inline projector!
-        Files.delete(callbackCmdFile);
 
-        // Write real domain records, arm service bean, and compile-only runtime/CDI stubs.
+        // Write real domain records, arm service bean, and compile-only API stubs (without depending on runtime)
+        // so javac compiles the guard, join, projection, callback client, AND inline projector together.
         Map<String, String> supportSources = new LinkedHashMap<>();
         supportSources.put("com/example/compiled/domain/FeatureReq.java",
             "package com.example.compiled.domain;\n"
@@ -564,6 +561,12 @@ class TplSlices2And3CompilerTest {
                 + "public record CallbackAnswer(boolean approved, CanonicalFieldValue<String> reason) {}\n");
         supportSources.put("com/example/compiled/domain/FinalReceipt.java",
             "package com.example.compiled.domain; public record FinalReceipt(String title, String status) {}\n");
+        supportSources.put("com/example/compiled/domain/StubEndpointResolver.java",
+            "package com.example.compiled.domain; public class StubEndpointResolver {}\n");
+        supportSources.put("com/example/compiled/domain/StubAuthenticator.java",
+            "package com.example.compiled.domain; public class StubAuthenticator {}\n");
+        supportSources.put("com/example/compiled/domain/StubCommandIdGenerator.java",
+            "package com.example.compiled.domain; public class StubCommandIdGenerator {}\n");
         supportSources.put("com/example/compiled/service/FetchBranchService.java",
             "package com.example.compiled.service;\n"
                 + "import com.example.compiled.domain.BranchInfo;\n"
@@ -574,6 +577,10 @@ class TplSlices2And3CompilerTest {
                 + "}\n");
         supportSources.put("io/quarkus/arc/Unremovable.java",
             "package io.quarkus.arc; public @interface Unremovable {}");
+        supportSources.put("io/quarkus/runtime/Startup.java",
+            "package io.quarkus.runtime; public @interface Startup {}");
+        supportSources.put("jakarta/annotation/PostConstruct.java",
+            "package jakarta.annotation; public @interface PostConstruct {}");
         supportSources.put("jakarta/enterprise/context/Dependent.java",
             "package jakarta.enterprise.context; public @interface Dependent {}");
         supportSources.put("jakarta/inject/Inject.java",
@@ -584,6 +591,34 @@ class TplSlices2And3CompilerTest {
             "package org.pipelineframework.step; public abstract class ConfigurableStep implements Configurable {}");
         supportSources.put("org/pipelineframework/step/StepOneToOne.java",
             "package org.pipelineframework.step; public interface StepOneToOne<I, O> extends Configurable { io.smallrye.mutiny.Uni<O> applyOneToOne(I in); }");
+        supportSources.put("org/pipelineframework/cache/CacheKeyTarget.java",
+            "package org.pipelineframework.cache; public interface CacheKeyTarget { Class<?> cacheKeyTargetType(); }");
+        supportSources.put("org/pipelineframework/cache/CacheReadBypass.java",
+            "package org.pipelineframework.cache; public interface CacheReadBypass {}");
+        supportSources.put("org/pipelineframework/command/CommandStep.java",
+            "package org.pipelineframework.command; public interface CommandStep {}");
+        supportSources.put("org/pipelineframework/command/CommandStepDescriptorFactory.java",
+            "package org.pipelineframework.command; public class CommandStepDescriptorFactory { public Object descriptor(String s, Object t, String i, String o, String g) { return null; } }");
+        supportSources.put("org/pipelineframework/command/CommandStepSupport.java",
+            "package org.pipelineframework.command; public class CommandStepSupport { public <I, O> io.smallrye.mutiny.Uni<O> execute(Object d, Object g, I in, Object cb) { return null; } }");
+        supportSources.put("org/pipelineframework/awaitable/ConnectorCallbackSelection.java",
+            "package org.pipelineframework.awaitable;\n"
+                + "import org.pipelineframework.connector.*;\n"
+                + "public class ConnectorCallbackSelection {\n"
+                + "  public ConnectorCallbackSelection(ConnectorBindingName b, ConnectorOperationIdentity o, int v, ConnectorOperationCallbackDescriptor c, String e, String a) {}\n"
+                + "}\n");
+        supportSources.put("org/pipelineframework/awaitable/AwaitCompletionDescriptor.java",
+            "package org.pipelineframework.awaitable;\n"
+                + "import java.time.Duration; import java.util.*; import java.util.function.Function;\n"
+                + "public class AwaitCompletionDescriptor {\n"
+                + "  public AwaitCompletionDescriptor(String s, String inT, String outT, String card, Duration t, String corr, String tt, Map<String, Object> tc, List<String> idemp, String tIn, String tOut, Function<Object, Object> inC, Function<Object, Object> outC, String pName, AwaitCompletionProjector<Object, Object, Object> proj, boolean projected, Optional<ConnectorCallbackSelection> cb) {}\n"
+                + "}\n");
+        supportSources.put("org/pipelineframework/awaitable/AwaitCompletionDescriptorRegistry.java",
+            "package org.pipelineframework.awaitable; public class AwaitCompletionDescriptorRegistry { public AwaitCompletionDescriptor register(AwaitCompletionDescriptor d) { return d; } }");
+        supportSources.put("org/pipelineframework/awaitable/CommandDeferredCompletionSupport.java",
+            "package org.pipelineframework.awaitable;\n"
+                + "import io.smallrye.mutiny.Uni; import java.util.function.Function;\n"
+                + "public class CommandDeferredCompletionSupport { public <I, O> Uni<O> execute(AwaitCompletionDescriptor d, I in, Object r, Function<Object, Uni<?>> f) { return null; } }");
         supportSources.put("org/pipelineframework/runtime/parallel/ParallelJoinSupport.java",
             "package org.pipelineframework.runtime.parallel;\n"
                 + "import io.smallrye.mutiny.Uni;\n"
@@ -609,6 +644,19 @@ class TplSlices2And3CompilerTest {
         try (var manager = compiler.getStandardFileManager(diagnostics, null, null);
              var walk = Files.walk(genDir)) {
             List<Path> javaFiles = walk.filter(path -> path.toString().endsWith(".java")).toList();
+            Set<String> fileNames = javaFiles.stream()
+                .map(path -> path.getFileName().toString())
+                .collect(java.util.stream.Collectors.toSet());
+            assertTrue(fileNames.contains(PureExpressionStepRenderer.classNameFor(guardModel).simpleName() + ".java"),
+                "Generated guard step must be included in javac inputs: " + fileNames);
+            assertTrue(fileNames.contains(ParallelJoinStepRenderer.classNameFor(parModel).simpleName() + ".java"),
+                "Generated parallel join step must be included in javac inputs: " + fileNames);
+            assertTrue(fileNames.contains(PureExpressionStepRenderer.classNameFor(projectModel).simpleName() + ".java"),
+                "Generated projection step must be included in javac inputs: " + fileNames);
+            assertTrue(fileNames.contains("DispatchApprovalCommandClientStep.java"),
+                "Generated callback command client must be included in javac inputs: " + fileNames);
+            assertTrue(fileNames.contains("DispatchApprovalInlineAwaitProjector.java"),
+                "Generated inline await projector must be included in javac inputs: " + fileNames);
             assertTrue(javaFiles.size() >= 10, "Expected generated steps + projector + support sources");
             var units = manager.getJavaFileObjectsFromPaths(javaFiles);
             boolean ok = compiler.getTask(
@@ -847,23 +895,68 @@ class TplSlices2And3CompilerTest {
         ctx.setTransportMode(PipelineTransport.REST);
         new ModelExtractionPhase().execute(ctx);
 
-        List<String> parClasses = ctx.getStepModels().stream()
-            .filter(m -> m.enabledTargets().contains(GenerationTarget.PARALLEL_JOIN_STEP))
-            .map(m -> ParallelJoinStepRenderer.classNameFor(m).canonicalName())
-            .toList();
-        List<String> exprClasses = ctx.getStepModels().stream()
-            .filter(m -> m.enabledTargets().contains(GenerationTarget.EXPRESSION_STEP))
-            .map(m -> PureExpressionStepRenderer.classNameFor(m).canonicalName())
-            .toList();
+        Map<String, String> parClassesByDef = new LinkedHashMap<>();
+        Map<String, String> exprClassesByDef = new LinkedHashMap<>();
+        for (PipelineStepModel m : ctx.getStepModels()) {
+            if (m.enabledTargets().contains(GenerationTarget.PARALLEL_JOIN_STEP)) {
+                parClassesByDef.put(m.definition().logicalId(), ParallelJoinStepRenderer.classNameFor(m).canonicalName());
+            }
+            if (m.enabledTargets().contains(GenerationTarget.EXPRESSION_STEP)) {
+                exprClassesByDef.put(m.definition().logicalId(), PureExpressionStepRenderer.classNameFor(m).canonicalName());
+            }
+        }
 
-        assertEquals(3, parClasses.size());
-        assertEquals(3, Set.copyOf(parClasses).size(), "Parallel generated classes must be unique across local definitions: " + parClasses);
-        assertEquals(3, exprClasses.size());
-        assertEquals(3, Set.copyOf(exprClasses).size(), "Expression generated classes must be unique across local definitions: " + exprClasses);
-        assertTrue(parClasses.stream().anyMatch(name -> name.endsWith(".ProcessFetchContextParallelJoinStep")),
-            "Root definition keeps clean unqualified class name: " + parClasses);
-        assertTrue(parClasses.stream().filter(name -> name.contains("Def")).count() == 2,
-            "Non-root local definitions must receive definition-qualified names: " + parClasses);
+        assertEquals(Set.of("$root", "branchA", "branchB"), parClassesByDef.keySet());
+        assertEquals(3, Set.copyOf(parClassesByDef.values()).size(),
+            "Parallel generated classes must be unique across local definitions: " + parClassesByDef);
+        assertTrue(parClassesByDef.get("$root").endsWith(".ProcessFetchContextParallelJoinStep"),
+            "Root definition must own unqualified parallel join class: " + parClassesByDef);
+        assertTrue(parClassesByDef.get("branchA").contains("ProcessFetchContextDef"),
+            "branchA must own definition-qualified parallel join class: " + parClassesByDef);
+        assertTrue(parClassesByDef.get("branchB").contains("ProcessFetchContextDef"),
+            "branchB must own definition-qualified parallel join class: " + parClassesByDef);
+        assertNotEquals(parClassesByDef.get("branchA"), parClassesByDef.get("branchB"));
+
+        assertEquals(Set.of("$root", "branchA", "branchB"), exprClassesByDef.keySet());
+        assertEquals(3, Set.copyOf(exprClassesByDef.values()).size(),
+            "Expression generated classes must be unique across local definitions: " + exprClassesByDef);
+        assertTrue(exprClassesByDef.get("$root").endsWith(".ProcessProjectResultExpressionStep"),
+            "Root definition must own unqualified expression class: " + exprClassesByDef);
+        assertTrue(exprClassesByDef.get("branchA").contains("ProcessProjectResultDef"),
+            "branchA must own definition-qualified expression class: " + exprClassesByDef);
+        assertTrue(exprClassesByDef.get("branchB").contains("ProcessProjectResultDef"),
+            "branchB must own definition-qualified expression class: " + exprClassesByDef);
+        assertNotEquals(exprClassesByDef.get("branchA"), exprClassesByDef.get("branchB"));
+
+        // Inline await projector names must also qualify by definition and reject collisions.
+        ClassName rootProj = InlineAwaitProjectorRenderer.classNameFor("com.example.multidef", "$root", "Review order");
+        ClassName branchAProj = InlineAwaitProjectorRenderer.classNameFor("com.example.multidef", "branchA", "Review order");
+        ClassName branchBProj = InlineAwaitProjectorRenderer.classNameFor("com.example.multidef", "branchB", "Review order");
+        assertEquals("com.example.multidef.pipeline.ReviewOrderInlineAwaitProjector", rootProj.canonicalName());
+        assertTrue(branchAProj.simpleName().startsWith("ReviewOrderDef") && branchAProj.simpleName().endsWith("InlineAwaitProjector"));
+        assertTrue(branchBProj.simpleName().startsWith("ReviewOrderDef") && branchBProj.simpleName().endsWith("InlineAwaitProjector"));
+        assertEquals(3, Set.of(rootProj, branchAProj, branchBProj).size());
+
+        // Imported inline expression steps keep Block-qualified generated names while preserving authored service token
+        // for branching metadata lookup.
+        PipelineCompilationContext importedCtx = new PipelineCompilationContext(null, null);
+        importedCtx.setPipelineTemplateConfig(template);
+        importedCtx.setStepDefinitions(catalog.rootSteps());
+        importedCtx.setImportedPipelineDefinitions(List.of(
+            new org.pipelineframework.processor.block.ImportedPipelineDefinition(
+                "branchA", "branchA", "acme", "org.acme", "acme-block", "1.0.0",
+                "META-INF/pipeline/blocks/acme/branchA.tpl", "fp-1", "fp-2", List.of(), List.of())));
+        importedCtx.setParsedPipelineDefinitionCatalog(catalog);
+        importedCtx.setTransportMode(PipelineTransport.LOCAL);
+        new ModelExtractionPhase().execute(importedCtx);
+        PipelineStepModel importedExpr = importedCtx.getStepModels().stream()
+            .filter(m -> "branchA".equals(m.definition().logicalId())
+                && m.enabledTargets().contains(GenerationTarget.EXPRESSION_STEP))
+            .findFirst().orElseThrow();
+        assertEquals("ProcessProjectResultService", importedExpr.serviceName(),
+            "Imported inline expression keeps authored serviceName token for branching metadata matching");
+        assertTrue(importedExpr.generatedName().contains("Block"),
+            "Imported inline expression keeps Block-qualified generated class name: " + importedExpr.generatedName());
 
         // Two expression steps inside the same definition normalizing to the same class name must fail even under REST.
         String duplicateInSameDef = """

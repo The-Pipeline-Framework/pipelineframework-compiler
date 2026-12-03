@@ -167,13 +167,12 @@ public class ModelExtractionPhase implements PipelineCompilationPhase {
             if (stepModel == null) {
                 continue;
             }
-            Optional<String> syntheticClassName = syntheticGeneratedClassName(stepModel);
-            if (syntheticClassName.isPresent()) {
-                String previous = syntheticClassOwners.putIfAbsent(syntheticClassName.orElseThrow(), stepDef.name());
+            for (String syntheticClassName : syntheticGeneratedClassNames(stepModel)) {
+                String previous = syntheticClassOwners.putIfAbsent(syntheticClassName, stepDef.name());
                 if (previous != null) {
                     throw new IllegalStateException("Authored steps '" + previous + "' and '" + stepDef.name()
                         + "' in definition '" + definition.logicalId() + "' share generated class '"
-                        + syntheticClassName.orElseThrow() + "'. Use distinct step names.");
+                        + syntheticClassName + "'. Use distinct step names.");
                 }
             }
             if ((ctx.isTransportModeLocal()
@@ -379,7 +378,7 @@ public class ModelExtractionPhase implements PipelineCompilationPhase {
                 commandCompletion = Optional.of(new DeferredCompletionSelection(resolved.finalOutputType(),
                     resolved.finalOutputCanonicalType(), resolved.completionPayloadCanonicalType(),
                     java.time.Duration.parse(completion.timeout()), List.of(), completion.correlationStrategy(), "", Map.of(),
-                    resolved.completionPayloadType(), completion.completion().map(DeferredCompletionDefinition.CompletionProjectionDefinition::projector),
+                    resolved.completionPayloadType(), resolveCompletionProjector(ctx, definition, stepDef.name(), completion),
                     Optional.of(new DeferredCompletionSelection.ResolvedConnectorCallback(
                         org.pipelineframework.connector.ConnectorProviderManifestLoader.load(
                             org.pipelineframework.connector.ConnectorProviderManifestLoader.metadataClassLoader(getClass()))
@@ -395,8 +394,7 @@ public class ModelExtractionPhase implements PipelineCompilationPhase {
                     resolved.finalOutputCanonicalType(), resolved.completionPayloadCanonicalType(),
                     java.time.Duration.parse(completion.timeout()), completion.idempotencyKeyFields(),
                     completion.correlationStrategy(), completion.transportType(), completion.transportConfig(),
-                    resolved.completionPayloadType(), completion.completion()
-                        .map(DeferredCompletionDefinition.CompletionProjectionDefinition::projector))
+                    resolved.completionPayloadType(), resolveCompletionProjector(ctx, definition, stepDef.name(), completion))
                     .withBranchSelection(resolved.branchSelection())
                     .withInlineProjector(completion.completion()
                         .flatMap(DeferredCompletionDefinition.CompletionProjectionDefinition::inlineProjector)));
@@ -435,7 +433,7 @@ public class ModelExtractionPhase implements PipelineCompilationPhase {
         String templateBasePackage = pipelineTemplate != null ? pipelineTemplate.basePackage() : null;
         TypeName inputType = normalizeLegacyDomainType(stepDef.inputType(), null, templateBasePackage, ctx);
         TypeName outputType = normalizeLegacyDomainType(stepDef.outputType(), null, templateBasePackage, ctx);
-        String serviceName = operationServiceName(ctx, definition, stepDef.name());
+        String serviceName = toYamlServiceName(stepDef.name());
         String generatedName = syntheticStepGeneratedName(ctx, definition, stepDef.name());
         String servicePackage = deriveYamlServicePackage(inputType, ctxWarningLogger);
         ClassName generatedClass = ClassName.get(
@@ -785,7 +783,7 @@ public class ModelExtractionPhase implements PipelineCompilationPhase {
                 definitionValue.transportType(),
                 definitionValue.transportConfig(),
                 completionBinding.orElseThrow().completionPayloadType(),
-                definitionValue.completion().map(DeferredCompletionDefinition.CompletionProjectionDefinition::projector))
+                resolveCompletionProjector(ctx, definition, stepDef.name(), definitionValue))
                 .withBranchSelection(completionBinding.orElseThrow().branchSelection())
                 .withInlineProjector(definitionValue.completion()
                     .flatMap(DeferredCompletionDefinition.CompletionProjectionDefinition::inlineProjector))));
@@ -963,7 +961,7 @@ public class ModelExtractionPhase implements PipelineCompilationPhase {
                 definitionValue.transportType(),
                 definitionValue.transportConfig(),
                 completionBinding.orElseThrow().completionPayloadType(),
-                definitionValue.completion().map(DeferredCompletionDefinition.CompletionProjectionDefinition::projector))
+                resolveCompletionProjector(ctx, definition, stepDef.name(), definitionValue))
                 .withBranchSelection(completionBinding.orElseThrow().branchSelection())
                 .withInlineProjector(definitionValue.completion()
                     .flatMap(DeferredCompletionDefinition.CompletionProjectionDefinition::inlineProjector))));
@@ -1480,33 +1478,55 @@ public class ModelExtractionPhase implements PipelineCompilationPhase {
         return base + "Def" + shortFingerprint(definition.logicalId() + "#" + authoredStepName) + "Service";
     }
 
+    private Optional<ClassName> resolveCompletionProjector(
+        PipelineCompilationContext ctx,
+        PipelineReference definition,
+        String stepName,
+        DeferredCompletionDefinition completion
+    ) {
+        return completion.completion().map(projection -> {
+            if (projection.inlineProjector().isEmpty() || ROOT.equals(definition)) {
+                return projection.projector();
+            }
+            String basePackage = ctx.getPipelineTemplateConfig() != null
+                ? ctx.getPipelineTemplateConfig().basePackage()
+                : "";
+            return org.pipelineframework.processor.renderer.InlineAwaitProjectorRenderer.classNameFor(
+                basePackage, definition.logicalId(), stepName);
+        });
+    }
+
     private static void validateUniqueSyntheticGeneratedClasses(List<PipelineStepModel> stepModels) {
         Map<String, String> owners = new LinkedHashMap<>();
         for (PipelineStepModel model : stepModels) {
-            Optional<String> syntheticClassName = syntheticGeneratedClassName(model);
-            if (syntheticClassName.isEmpty()) {
-                continue;
-            }
             String owner = model.definition().logicalId() + "#" + model.serviceName();
-            String previous = owners.putIfAbsent(syntheticClassName.orElseThrow(), owner);
-            if (previous != null) {
-                throw new IllegalStateException("Steps '" + previous + "' and '" + owner
-                    + "' share generated class '" + syntheticClassName.orElseThrow()
-                    + "'. Use distinct step names.");
+            for (String syntheticClassName : syntheticGeneratedClassNames(model)) {
+                String previous = owners.putIfAbsent(syntheticClassName, owner);
+                if (previous != null) {
+                    throw new IllegalStateException("Steps '" + previous + "' and '" + owner
+                        + "' share generated class '" + syntheticClassName
+                        + "'. Use distinct step names.");
+                }
             }
         }
     }
 
-    private static Optional<String> syntheticGeneratedClassName(PipelineStepModel model) {
+    private static List<String> syntheticGeneratedClassNames(PipelineStepModel model) {
+        List<String> names = new ArrayList<>();
         if (model.enabledTargets().contains(GenerationTarget.EXPRESSION_STEP)) {
-            return Optional.of(org.pipelineframework.processor.renderer.PureExpressionStepRenderer
+            names.add(org.pipelineframework.processor.renderer.PureExpressionStepRenderer
                 .classNameFor(model).canonicalName());
         }
         if (model.enabledTargets().contains(GenerationTarget.PARALLEL_JOIN_STEP)) {
-            return Optional.of(org.pipelineframework.processor.renderer.ParallelJoinStepRenderer
+            names.add(org.pipelineframework.processor.renderer.ParallelJoinStepRenderer
                 .classNameFor(model).canonicalName());
         }
-        return Optional.empty();
+        model.deferredCompletionSelection()
+            .filter(selection -> selection.inlineProjector().isPresent())
+            .flatMap(DeferredCompletionSelection::completionProjector)
+            .map(ClassName::canonicalName)
+            .ifPresent(names::add);
+        return names;
     }
 
     private static boolean isImportedDefinition(PipelineCompilationContext ctx, PipelineReference definition) {

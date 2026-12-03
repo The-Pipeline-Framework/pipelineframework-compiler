@@ -56,6 +56,31 @@ public class InlineAwaitProjectorRenderer {
         return ClassName.get(pkg, normalized + "InlineAwaitProjector");
     }
 
+    /**
+     * Computes a definition-qualified generated class name for an inline await completion projector
+     * so multiple local or imported definitions declaring an awaited step with the same name never collide.
+     */
+    public static ClassName classNameFor(String basePackage, String definitionId, String stepName) {
+        if (definitionId == null || definitionId.isBlank() || "$root".equals(definitionId)) {
+            return classNameFor(basePackage, stepName);
+        }
+        String normalized = ResourceNameUtils.normalizeBaseName(toPascal(stepName));
+        String pkg = (basePackage == null || basePackage.isBlank())
+            ? "pipeline"
+            : basePackage + NamingPolicy.PIPELINE_PACKAGE_SUFFIX;
+        return ClassName.get(pkg, normalized + "Def" + shortFingerprint(definitionId + "#" + stepName) + "InlineAwaitProjector");
+    }
+
+    private static String shortFingerprint(String value) {
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return java.util.HexFormat.of().formatHex(digest, 0, 8);
+        } catch (java.security.NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("SHA-256 is unavailable", exception);
+        }
+    }
+
     public void render(
         ClassName generatedClass,
         InlineAwaitProjectorContract contract,

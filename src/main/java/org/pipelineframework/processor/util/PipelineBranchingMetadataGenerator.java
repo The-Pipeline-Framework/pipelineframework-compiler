@@ -601,6 +601,9 @@ public final class PipelineBranchingMetadataGenerator {
         }
         String rawName = model.inlineExpression().isPresent() ? model.serviceName() : model.generatedName();
         String token = stripTrailingService(rawName);
+        if (model.inlineExpression().isPresent()) {
+            token = token.replaceFirst("(?:Block|Def)[0-9a-f]{16}$", "");
+        }
         return token.startsWith("Process") && token.length() > "Process".length()
             ? token.substring("Process".length())
             : token;
