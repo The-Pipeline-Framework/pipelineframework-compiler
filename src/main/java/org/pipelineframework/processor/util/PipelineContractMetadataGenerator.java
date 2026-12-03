@@ -153,8 +153,19 @@ public class PipelineContractMetadataGenerator {
             PipelineYamlStep yamlStep = yamlByToken.get(normalizeStepToken(step.name()));
             String kind = yamlStep == null ? "internal" : yamlStep.kind();
             String cardinality = normalizePolyglotCardinality(step.cardinality());
-            steps.add(logicalStep(i, step.name(), kind, cardinality,
-                step.inputTypeName(), step.outputTypeName()));
+            Map<String, Object> descriptor = logicalStep(i, step.name(), kind, cardinality,
+                step.inputTypeName(), step.outputTypeName());
+            if (yamlStep != null && yamlStep.inlineExpression().isPresent()) {
+                descriptor.put("inlineExpression", immutableSortedMap(
+                    org.pipelineframework.config.expression.PureExprCanonicalizer.toMap(
+                        yamlStep.inlineExpression().orElseThrow())));
+            }
+            if (yamlStep != null && yamlStep.parallel().isPresent()) {
+                descriptor.put("parallel", immutableSortedMap(
+                    org.pipelineframework.config.parallel.ParallelContractCodec.toMap(
+                        yamlStep.parallel().orElseThrow())));
+            }
+            steps.add(descriptor);
         }
         String inputContract = model.inputContract() != null && !model.inputContract().isBlank()
             ? model.inputContract()
@@ -492,6 +503,16 @@ public class PipelineContractMetadataGenerator {
                 descriptor.put("paging", Map.of(
                     "maxRecords", yamlStep.paging().orElseThrow().maxRecords()));
             }
+            if (yamlStep != null && yamlStep.inlineExpression().isPresent()) {
+                descriptor.put("inlineExpression", immutableSortedMap(
+                    org.pipelineframework.config.expression.PureExprCanonicalizer.toMap(
+                        yamlStep.inlineExpression().orElseThrow())));
+            }
+            if (yamlStep != null && yamlStep.parallel().isPresent()) {
+                descriptor.put("parallel", immutableSortedMap(
+                    org.pipelineframework.config.parallel.ParallelContractCodec.toMap(
+                        yamlStep.parallel().orElseThrow())));
+            }
             model.deferredCompletionSelection().ifPresent(selection ->
                 descriptor.put("deferredCompletion", deferredCompletion(model, selection, ctx)));
             descriptors.add(descriptor);
@@ -671,6 +692,12 @@ public class PipelineContractMetadataGenerator {
         }
         if (model.enabledTargets().contains(GenerationTarget.QUERY_CLIENT_STEP)) {
             return "query";
+        }
+        if (model.enabledTargets().contains(GenerationTarget.EXPRESSION_STEP)) {
+            return "expression";
+        }
+        if (model.enabledTargets().contains(GenerationTarget.PARALLEL_JOIN_STEP)) {
+            return "parallel";
         }
         return "internal";
     }

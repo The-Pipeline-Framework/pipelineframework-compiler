@@ -39,6 +39,12 @@ public final class ClientStepClassNames {
         if (model.enabledTargets().contains(GenerationTarget.DYNAMIC_OPERATION_CLIENT_STEP)) {
             return "DynamicOperationClientStep";
         }
+        if (model.enabledTargets().contains(GenerationTarget.EXPRESSION_STEP)) {
+            return "ExpressionStep";
+        }
+        if (model.enabledTargets().contains(GenerationTarget.PARALLEL_JOIN_STEP)) {
+            return "ParallelJoinStep";
+        }
         return resolvedTransportSuffix(model, defaultSuffix);
     }
 

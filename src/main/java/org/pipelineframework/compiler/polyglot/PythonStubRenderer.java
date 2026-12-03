@@ -76,9 +76,7 @@ final class PythonStubRenderer {
         sb.append("        super().__init__(message)\n");
         sb.append("        self.code = code\n\n");
 
-        List<CompiledStep> foreignSteps = plan.steps().stream()
-            .filter(s -> s.host() == StepHost.FOREIGN_FUNCTION)
-            .toList();
+        List<CompiledStep> foreignSteps = plan.allForeignSteps();
         sb.append("class FunctionHandlers(Protocol):\n");
         if (foreignSteps.isEmpty()) {
             sb.append("    pass\n");
@@ -475,10 +473,7 @@ final class PythonStubRenderer {
         sb.append("        def do_POST(self) -> None:\n");
         sb.append("            path = self.path.split('?', 1)[0]\n");
 
-        for (CompiledStep step : plan.steps()) {
-            if (step.host() != StepHost.FOREIGN_FUNCTION) {
-                continue;
-            }
+        for (CompiledStep step : plan.allForeignSteps()) {
             String endpoint = step.endpointPath().orElseThrow();
             String pyMethod = PolyglotCompiler.toSnakeCase(step.authoredName());
             sb.append("            if path == '").append(escapePy(endpoint)).append("':\n");

@@ -39,8 +39,20 @@ public record DeferredCompletionSelection(
     Optional<ClassName> completionProjector,
     Optional<ResolvedConnectorCallback> callback,
     boolean acknowledgementAwareCompletion,
-    Optional<AwaitBranchSelection> branchSelection
+    Optional<AwaitBranchSelection> branchSelection,
+    Optional<org.pipelineframework.config.expression.InlineAwaitProjectorContract> inlineProjector
 ) {
+    public DeferredCompletionSelection(TypeName finalOutputType, String finalOutputCanonicalType,
+        Optional<String> completionPayloadCanonicalType, Duration timeout, List<String> idempotencyKeyFields,
+        String correlationStrategy, String transportType, Map<String, Object> transportConfig,
+        Optional<TypeName> completionPayloadType, Optional<ClassName> completionProjector,
+        Optional<ResolvedConnectorCallback> callback, boolean acknowledgementAwareCompletion,
+        Optional<AwaitBranchSelection> branchSelection) {
+        this(finalOutputType, finalOutputCanonicalType, completionPayloadCanonicalType, timeout, idempotencyKeyFields,
+            correlationStrategy, transportType, transportConfig, completionPayloadType, completionProjector,
+            callback, acknowledgementAwareCompletion, branchSelection, Optional.empty());
+    }
+
     public DeferredCompletionSelection(TypeName finalOutputType, String finalOutputCanonicalType,
         Optional<String> completionPayloadCanonicalType, Duration timeout, List<String> idempotencyKeyFields,
         String correlationStrategy, String transportType, Map<String, Object> transportConfig,
@@ -48,14 +60,23 @@ public record DeferredCompletionSelection(
         Optional<ResolvedConnectorCallback> callback, boolean acknowledgementAwareCompletion) {
         this(finalOutputType, finalOutputCanonicalType, completionPayloadCanonicalType, timeout, idempotencyKeyFields,
             correlationStrategy, transportType, transportConfig, completionPayloadType, completionProjector,
-            callback, acknowledgementAwareCompletion, Optional.empty());
+            callback, acknowledgementAwareCompletion, Optional.empty(), Optional.empty());
     }
 
     public DeferredCompletionSelection withBranchSelection(Optional<AwaitBranchSelection> branch) {
         return new DeferredCompletionSelection(finalOutputType, finalOutputCanonicalType,
             completionPayloadCanonicalType, timeout, idempotencyKeyFields, correlationStrategy,
             transportType, transportConfig, completionPayloadType, completionProjector, callback,
-            acknowledgementAwareCompletion, branch);
+            acknowledgementAwareCompletion, branch, inlineProjector);
+    }
+
+    public DeferredCompletionSelection withInlineProjector(
+        Optional<org.pipelineframework.config.expression.InlineAwaitProjectorContract> inline
+    ) {
+        return new DeferredCompletionSelection(finalOutputType, finalOutputCanonicalType,
+            completionPayloadCanonicalType, timeout, idempotencyKeyFields, correlationStrategy,
+            transportType, transportConfig, completionPayloadType, completionProjector, callback,
+            acknowledgementAwareCompletion, branchSelection, inline);
     }
 
     public DeferredCompletionSelection(TypeName finalOutputType, String finalOutputCanonicalType,
@@ -115,6 +136,7 @@ public record DeferredCompletionSelection(
         transportConfig = transportConfig == null ? Map.of() : Map.copyOf(transportConfig);
         completionPayloadType = completionPayloadType == null ? Optional.empty() : completionPayloadType;
         completionProjector = completionProjector == null ? Optional.empty() : completionProjector;
+        inlineProjector = inlineProjector == null ? Optional.empty() : inlineProjector;
         if (completionPayloadType.isPresent() != completionProjector.isPresent()) {
             throw new IllegalArgumentException("completion payload type and projector must be declared together");
         }

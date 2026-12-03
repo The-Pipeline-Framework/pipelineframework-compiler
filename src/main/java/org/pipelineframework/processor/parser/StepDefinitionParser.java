@@ -120,6 +120,8 @@ public class StepDefinitionParser {
         "terminal",
         "pipeline",
         "paging",
+        "inlineExpression",
+        "parallel",
         "runOnVirtualThreads");
     private final BiConsumer<Diagnostic.Kind, String> diagnosticReporter;
     private final String legacyInternalPackageSuffix;
@@ -276,7 +278,9 @@ public class StepDefinitionParser {
         }
         for (Object rawStep : steps) {
             if (rawStep instanceof Map<?, ?> step) {
-                if (step.containsKey("execution")) {
+                if (step.containsKey("execution")
+                    || step.containsKey("inlineExpression")
+                    || step.containsKey("parallel")) {
                     return true;
                 }
                 if (step.get("await") instanceof Map<?, ?> completion && completion.containsKey("callback")
@@ -392,6 +396,8 @@ public class StepDefinitionParser {
         boolean pipelineStep = pipelineDeclared;
         boolean commandStep = "command".equalsIgnoreCase(rawKind);
         boolean queryStep = "query".equalsIgnoreCase(rawKind);
+        boolean expressionStep = "expression".equalsIgnoreCase(rawKind) || stepData.containsKey("inlineExpression");
+        boolean parallelStep = "parallel".equalsIgnoreCase(rawKind) || stepData.containsKey("parallel");
         Optional<String> dynamicOperationSource = parseDynamicOperationSource(stepData, name);
         boolean dynamicOperationStep = dynamicOperationSource.isPresent();
         reportUnknownStepKeys(name, stepData);
@@ -421,8 +427,8 @@ public class StepDefinitionParser {
         }
 
         Optional<StepExecutionShape> selectedShape = selectStepExecutionShape(
-            name, rawKind, pipelineStep, commandStep, queryStep, dynamicOperationStep, remoteExecution,
-            delegatedClassName, serviceClassName);
+            name, rawKind, pipelineStep, commandStep, queryStep, expressionStep, parallelStep,
+            dynamicOperationStep, remoteExecution, delegatedClassName, serviceClassName);
         if (selectedShape.isEmpty()) {
             return null;
         }
@@ -541,7 +547,7 @@ public class StepDefinitionParser {
                 report(Diagnostic.Kind.ERROR, message);
                 return null;
             }
-            DeferredCompletionDefinition parsed = parseDeferredCompletion(stepData, name);
+            DeferredCompletionDefinition parsed = parseDeferredCompletion(stepData, name, basePackage);
             if (parsed == null) {
                 return null;
             }
@@ -1089,6 +1095,50 @@ public class StepDefinitionParser {
                 pipelineReference);
         }
 
+        case EXPRESSION -> {
+            ClassName resolvedIn = inputType != null ? inputType
+                : contracts.logicalInput().flatMap(t -> v3JavaTypes.flatMap(r -> r.resolve(t))).orElse(null);
+            ClassName resolvedOut = outputType != null ? outputType
+                : contracts.logicalOutput().flatMap(t -> v3JavaTypes.flatMap(r -> r.resolve(t))).orElse(null);
+            if (resolvedIn == null || resolvedOut == null) {
+                String message = "Skipping step '" + name
+                    + "': inline expression step requires resolvable canonical Java input and output types";
+                LOG.warn(message);
+                report(Diagnostic.Kind.ERROR, message);
+                return null;
+            }
+            if (!(stepData.get("inlineExpression") instanceof Map<?, ?> exprMap)) {
+                String message = "Skipping step '" + name + "': kind: expression requires an inlineExpression map";
+                LOG.warn(message);
+                report(Diagnostic.Kind.ERROR, message);
+                return null;
+            }
+            var contract = org.pipelineframework.config.expression.PureExprCanonicalizer.fromStepMap(exprMap);
+            return StepDefinition.expression(name, resolvedIn, resolvedOut, accepts, terminal, contract);
+        }
+
+        case PARALLEL -> {
+            ClassName resolvedIn = inputType != null ? inputType
+                : contracts.logicalInput().flatMap(t -> v3JavaTypes.flatMap(r -> r.resolve(t))).orElse(null);
+            ClassName resolvedOut = outputType != null ? outputType
+                : contracts.logicalOutput().flatMap(t -> v3JavaTypes.flatMap(r -> r.resolve(t))).orElse(null);
+            if (resolvedIn == null || resolvedOut == null) {
+                String message = "Skipping step '" + name
+                    + "': parallel fork-join step requires resolvable canonical Java input and output types";
+                LOG.warn(message);
+                report(Diagnostic.Kind.ERROR, message);
+                return null;
+            }
+            if (!(stepData.get("parallel") instanceof Map<?, ?> parMap)) {
+                String message = "Skipping step '" + name + "': kind: parallel requires a parallel map";
+                LOG.warn(message);
+                report(Diagnostic.Kind.ERROR, message);
+                return null;
+            }
+            var contract = org.pipelineframework.config.parallel.ParallelContractCodec.fromMap(parMap);
+            return StepDefinition.parallel(name, resolvedIn, resolvedOut, accepts, terminal, contract);
+        }
+
         }
 
         // Create the execution class name
@@ -1289,6 +1339,7 @@ public class StepDefinitionParser {
 
     private Optional<StepExecutionShape> selectStepExecutionShape(
         String name, String rawKind, boolean pipelineStep, boolean commandStep, boolean queryStep,
+        boolean expressionStep, boolean parallelStep,
         boolean dynamicOperationStep, PipelineTemplateStepExecution remoteExecution,
         String delegatedClassName, String serviceClassName
     ) {
@@ -1321,6 +1372,20 @@ public class StepDefinitionParser {
             report(Diagnostic.Kind.ERROR, message);
             return Optional.empty();
         }
+        if (expressionStep && (!isBlank(delegatedClassName) || !isBlank(serviceClassName) || remoteExecution != null)) {
+            String message = "Skipping step '" + name
+                + "': inline expression steps cannot declare 'service', 'operator', 'delegate', or remote 'execution'";
+            LOG.warn(message);
+            report(Diagnostic.Kind.ERROR, message);
+            return Optional.empty();
+        }
+        if (parallelStep && (!isBlank(delegatedClassName) || !isBlank(serviceClassName) || remoteExecution != null)) {
+            String message = "Skipping step '" + name
+                + "': parallel fork-join steps cannot declare 'service', 'operator', 'delegate', or remote 'execution'";
+            LOG.warn(message);
+            report(Diagnostic.Kind.ERROR, message);
+            return Optional.empty();
+        }
         if (dynamicOperationStep && (!isBlank(rawKind) || !isBlank(delegatedClassName)
             || !isBlank(serviceClassName) || remoteExecution != null || pipelineStep)) {
             String message = "Skipping step '" + name
@@ -1332,12 +1397,14 @@ public class StepDefinitionParser {
         if (!isBlank(rawKind)
             && !commandStep
             && !queryStep
+            && !expressionStep
+            && !parallelStep
             && !"internal".equalsIgnoreCase(rawKind)
             && !"delegated".equalsIgnoreCase(rawKind)
             && !"delegate".equalsIgnoreCase(rawKind)
             && !"remote".equalsIgnoreCase(rawKind)) {
             String message = "Skipping step '" + name + "': unsupported kind '" + rawKind
-                + "'. Allowed values: internal, delegated, remote, command, query";
+                + "'. Allowed values: internal, delegated, remote, command, query, expression, parallel";
             LOG.warn(message);
             report(Diagnostic.Kind.ERROR, message);
             return Optional.empty();
@@ -1359,6 +1426,12 @@ public class StepDefinitionParser {
         }
         if (queryStep) {
             declared.add(StepExecutionShape.QUERY);
+        }
+        if (expressionStep) {
+            declared.add(StepExecutionShape.EXPRESSION);
+        }
+        if (parallelStep) {
+            declared.add(StepExecutionShape.PARALLEL);
         }
         if (dynamicOperationStep) {
             declared.add(StepExecutionShape.DYNAMIC_OPERATION);
@@ -1382,6 +1455,8 @@ public class StepDefinitionParser {
             case "remote" -> Optional.of(StepKind.REMOTE);
             case "command" -> Optional.of(StepKind.COMMAND);
             case "query" -> Optional.of(StepKind.QUERY);
+            case "expression" -> Optional.of(StepKind.EXPRESSION);
+            case "parallel" -> Optional.of(StepKind.PARALLEL);
             default -> Optional.empty();
         };
         if (authoredKind.isPresent() && authoredKind.orElseThrow() != selected.kind()) {
@@ -2105,7 +2180,8 @@ public class StepDefinitionParser {
 
     private DeferredCompletionDefinition parseDeferredCompletion(
         Map<String, Object> stepData,
-        String stepName
+        String stepName,
+        String basePackage
     ) {
         Object awaitObj = stepData.get("await");
         if (!(awaitObj instanceof Map<?, ?> awaitMap)) {
@@ -2256,29 +2332,52 @@ public class StepDefinitionParser {
         Optional<DeferredCompletionDefinition.CompletionProjectionDefinition> completion = Optional.empty();
         if (awaitMap.containsKey("completion")) {
             Object completionObj = awaitMap.get("completion");
-            if (!(completionObj instanceof Map<?, ?> completionMap)
-                || !completionMap.keySet().equals(Set.of("type", "projector"))) {
+            if (!(completionObj instanceof Map<?, ?> completionMap)) {
                 String message = "Skipping step '" + stepName
                     + "': await.completion must contain only non-blank type and projector fields";
                 LOG.warn(message);
                 report(Diagnostic.Kind.ERROR, message);
                 return null;
             }
-            Object completionTypeValue = completionMap.get("type");
-            Object completionProjectorValue = completionMap.get("projector");
-            String completionType = completionTypeValue instanceof String value ? value.trim() : null;
-            String completionProjectorName = completionProjectorValue instanceof String value ? value.trim() : null;
-            ClassName completionProjector = parseClassName(completionProjectorName);
-            if (isBlank(completionType) || completionProjector == null) {
+            if (completionMap.keySet().equals(Set.of("type", "inlineProjector"))) {
+                Object completionTypeValue = completionMap.get("type");
+                String completionType = completionTypeValue instanceof String value ? value.trim() : null;
+                Object inlineObj = completionMap.get("inlineProjector");
+                if (isBlank(completionType) || !(inlineObj instanceof Map<?, ?> inlineMap)) {
+                    String message = "Skipping step '" + stepName
+                        + "': await.completion with inlineProjector requires a non-blank type and inlineProjector map";
+                    LOG.warn(message);
+                    report(Diagnostic.Kind.ERROR, message);
+                    return null;
+                }
+                var inlineContract = org.pipelineframework.config.expression.PureExprCanonicalizer.fromProjectorMap(inlineMap);
+                ClassName generatedProjector = org.pipelineframework.processor.renderer.InlineAwaitProjectorRenderer
+                    .classNameFor(basePackage, stepName);
+                completion = Optional.of(DeferredCompletionDefinition.CompletionProjectionDefinition.inline(
+                    completionType, generatedProjector, inlineContract));
+            } else if (completionMap.keySet().equals(Set.of("type", "projector"))) {
+                Object completionTypeValue = completionMap.get("type");
+                Object completionProjectorValue = completionMap.get("projector");
+                String completionType = completionTypeValue instanceof String value ? value.trim() : null;
+                String completionProjectorName = completionProjectorValue instanceof String value ? value.trim() : null;
+                ClassName completionProjector = parseClassName(completionProjectorName);
+                if (isBlank(completionType) || completionProjector == null) {
+                    String message = "Skipping step '" + stepName
+                        + "': await.completion must contain only non-blank type and projector fields";
+                    LOG.warn(message);
+                    report(Diagnostic.Kind.ERROR, message);
+                    return null;
+                }
+                completion = Optional.of(new DeferredCompletionDefinition.CompletionProjectionDefinition(
+                    completionType,
+                    completionProjector));
+            } else {
                 String message = "Skipping step '" + stepName
                     + "': await.completion must contain only non-blank type and projector fields";
                 LOG.warn(message);
                 report(Diagnostic.Kind.ERROR, message);
                 return null;
             }
-            completion = Optional.of(new DeferredCompletionDefinition.CompletionProjectionDefinition(
-                completionType,
-                completionProjector));
         }
 
         List<String> acceptedTypes = parseStringList(awaitMap.get("accepts"), stepName, "await.accepts");

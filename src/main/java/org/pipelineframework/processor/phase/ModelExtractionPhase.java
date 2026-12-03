@@ -304,6 +304,12 @@ public class ModelExtractionPhase implements PipelineCompilationPhase {
             case QUERY -> {
                 yield createQueryStepModel(ctx, definition, stepDef, ctxWarningLogger);
             }
+            case EXPRESSION -> {
+                yield createExpressionStepModel(ctx, definition, stepDef, ctxWarningLogger);
+            }
+            case PARALLEL -> {
+                yield createParallelStepModel(ctx, definition, stepDef, ctxWarningLogger);
+            }
             case PIPELINE -> null;
             };
         }
@@ -378,7 +384,9 @@ public class ModelExtractionPhase implements PipelineCompilationPhase {
                     completion.correlationStrategy(), completion.transportType(), completion.transportConfig(),
                     resolved.completionPayloadType(), completion.completion()
                         .map(DeferredCompletionDefinition.CompletionProjectionDefinition::projector))
-                    .withBranchSelection(resolved.branchSelection()));
+                    .withBranchSelection(resolved.branchSelection())
+                    .withInlineProjector(completion.completion()
+                        .flatMap(DeferredCompletionDefinition.CompletionProjectionDefinition::inlineProjector)));
             }
         }
 
@@ -402,6 +410,70 @@ public class ModelExtractionPhase implements PipelineCompilationPhase {
             .cacheKeyGenerator(stepDef.commandIdGenerator())
             .orderingRequirement(OrderingRequirement.RELAXED)
             .threadSafety(ThreadSafety.SAFE)
+            .build();
+    }
+
+    private PipelineStepModel createExpressionStepModel(
+            PipelineCompilationContext ctx,
+            PipelineReference definition,
+            org.pipelineframework.processor.ir.StepDefinition stepDef,
+            Consumer<String> ctxWarningLogger) {
+        var pipelineTemplate = ctx.getPipelineTemplateConfig();
+        String templateBasePackage = pipelineTemplate != null ? pipelineTemplate.basePackage() : null;
+        TypeName inputType = normalizeLegacyDomainType(stepDef.inputType(), null, templateBasePackage, ctx);
+        TypeName outputType = normalizeLegacyDomainType(stepDef.outputType(), null, templateBasePackage, ctx);
+        String serviceName = operationServiceName(ctx, definition, stepDef.name());
+        String servicePackage = deriveYamlServicePackage(inputType, ctxWarningLogger);
+        ClassName generatedClass = ClassName.get(
+            servicePackage + NamingPolicy.PIPELINE_PACKAGE_SUFFIX,
+            org.pipelineframework.processor.util.ResourceNameUtils.normalizeBaseName(serviceName) + "ExpressionStep");
+        return new PipelineStepModel.Builder()
+            .serviceName(serviceName)
+            .generatedName(serviceName)
+            .servicePackage(servicePackage)
+            .serviceClassName(generatedClass)
+            .inputMapping(TypeMapping.canonical(inputType, authoredCanonicalType(ctx, definition, stepDef, true).orElse(null)))
+            .outputMapping(TypeMapping.canonical(outputType, authoredCanonicalType(ctx, definition, stepDef, false).orElse(null)))
+            .streamingShape(StreamingShape.UNARY_UNARY)
+            .enabledTargets(java.util.Set.of(GenerationTarget.EXPRESSION_STEP))
+            .executionMode(ExecutionMode.DEFAULT)
+            .deploymentRole(DeploymentRole.ORCHESTRATOR_CLIENT)
+            .sideEffect(false)
+            .orderingRequirement(OrderingRequirement.RELAXED)
+            .threadSafety(ThreadSafety.SAFE)
+            .inlineExpression(stepDef.inlineExpression())
+            .build();
+    }
+
+    private PipelineStepModel createParallelStepModel(
+            PipelineCompilationContext ctx,
+            PipelineReference definition,
+            org.pipelineframework.processor.ir.StepDefinition stepDef,
+            Consumer<String> ctxWarningLogger) {
+        var pipelineTemplate = ctx.getPipelineTemplateConfig();
+        String templateBasePackage = pipelineTemplate != null ? pipelineTemplate.basePackage() : null;
+        TypeName inputType = normalizeLegacyDomainType(stepDef.inputType(), null, templateBasePackage, ctx);
+        TypeName outputType = normalizeLegacyDomainType(stepDef.outputType(), null, templateBasePackage, ctx);
+        String serviceName = operationServiceName(ctx, definition, stepDef.name());
+        String servicePackage = deriveYamlServicePackage(inputType, ctxWarningLogger);
+        ClassName generatedClass = ClassName.get(
+            servicePackage + NamingPolicy.PIPELINE_PACKAGE_SUFFIX,
+            org.pipelineframework.processor.util.ResourceNameUtils.normalizeBaseName(serviceName) + "ParallelJoinStep");
+        return new PipelineStepModel.Builder()
+            .serviceName(serviceName)
+            .generatedName(serviceName)
+            .servicePackage(servicePackage)
+            .serviceClassName(generatedClass)
+            .inputMapping(TypeMapping.canonical(inputType, authoredCanonicalType(ctx, definition, stepDef, true).orElse(null)))
+            .outputMapping(TypeMapping.canonical(outputType, authoredCanonicalType(ctx, definition, stepDef, false).orElse(null)))
+            .streamingShape(StreamingShape.UNARY_UNARY)
+            .enabledTargets(java.util.Set.of(GenerationTarget.PARALLEL_JOIN_STEP))
+            .executionMode(ExecutionMode.DEFAULT)
+            .deploymentRole(DeploymentRole.ORCHESTRATOR_CLIENT)
+            .sideEffect(false)
+            .orderingRequirement(OrderingRequirement.RELAXED)
+            .threadSafety(ThreadSafety.SAFE)
+            .parallelContract(stepDef.parallelContract())
             .build();
     }
 
@@ -699,7 +771,9 @@ public class ModelExtractionPhase implements PipelineCompilationPhase {
                 definitionValue.transportConfig(),
                 completionBinding.orElseThrow().completionPayloadType(),
                 definitionValue.completion().map(DeferredCompletionDefinition.CompletionProjectionDefinition::projector))
-                .withBranchSelection(completionBinding.orElseThrow().branchSelection())));
+                .withBranchSelection(completionBinding.orElseThrow().branchSelection())
+                .withInlineProjector(definitionValue.completion()
+                    .flatMap(DeferredCompletionDefinition.CompletionProjectionDefinition::inlineProjector))));
         return builder.build();
     }
 
@@ -875,7 +949,9 @@ public class ModelExtractionPhase implements PipelineCompilationPhase {
                 definitionValue.transportConfig(),
                 completionBinding.orElseThrow().completionPayloadType(),
                 definitionValue.completion().map(DeferredCompletionDefinition.CompletionProjectionDefinition::projector))
-                .withBranchSelection(completionBinding.orElseThrow().branchSelection())));
+                .withBranchSelection(completionBinding.orElseThrow().branchSelection())
+                .withInlineProjector(definitionValue.completion()
+                    .flatMap(DeferredCompletionDefinition.CompletionProjectionDefinition::inlineProjector))));
         return builder.build();
     }
 

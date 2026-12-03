@@ -62,6 +62,8 @@ public class PipelineRuntimeMappingPhase implements PipelineCompilationPhase {
         PipelineRuntimeMappingResolver resolver =
             new PipelineRuntimeMappingResolver(mapping, ctx.getProcessingEnv());
         PipelineRuntimeMappingResolution resolution = resolver.resolve(ctx.getStepModels());
+        org.pipelineframework.processor.mapping.ParallelJoinPlacementValidator.validate(
+            ctx.getStepModels(), mapping, resolution);
         ctx.setRuntimeMappingResolution(resolution);
 
         String moduleName = ctx.getModuleName();

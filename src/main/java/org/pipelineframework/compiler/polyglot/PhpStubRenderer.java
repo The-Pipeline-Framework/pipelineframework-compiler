@@ -86,10 +86,7 @@ final class PhpStubRenderer {
         }
 
         Map<String, String> seenFnMethods = new LinkedHashMap<>();
-        for (CompiledStep step : plan.steps()) {
-            if (step.host() != StepHost.FOREIGN_FUNCTION) {
-                continue;
-            }
+        for (CompiledStep step : plan.allForeignSteps()) {
             String method = PolyglotCompiler.toCamelCase(step.authoredName());
             String key = method.toLowerCase(Locale.ROOT);
             String previous = seenFnMethods.putIfAbsent(key, step.stepId() + " -> " + method);
@@ -213,9 +210,7 @@ final class PhpStubRenderer {
             renderTypeDefinition(sb, model.definitions().get(name), model);
         }
 
-        List<CompiledStep> foreignSteps = plan.steps().stream()
-            .filter(s -> s.host() == StepHost.FOREIGN_FUNCTION)
-            .toList();
+        List<CompiledStep> foreignSteps = plan.allForeignSteps();
         sb.append("interface FunctionHandlers\n");
         sb.append("{\n");
         for (CompiledStep step : foreignSteps) {
@@ -1514,10 +1509,7 @@ final class PhpStubRenderer {
         sb.append("            return false;\n");
         sb.append("        }\n\n");
 
-        for (CompiledStep step : plan.steps()) {
-            if (step.host() != StepHost.FOREIGN_FUNCTION) {
-                continue;
-            }
+        for (CompiledStep step : plan.allForeignSteps()) {
             String endpoint = step.endpointPath().orElseThrow();
             String method = PolyglotCompiler.toCamelCase(step.authoredName());
             sb.append("        if ($path === '").append(escapePhp(endpoint)).append("') {\n");

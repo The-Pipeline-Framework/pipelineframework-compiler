@@ -1,0 +1,104 @@
+/*
+ * Copyright (c) 2026 Mariano Barcia
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.pipelineframework.processor.mapping;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+import org.pipelineframework.config.parallel.ParallelArmContract;
+import org.pipelineframework.config.parallel.ParallelForkJoinContract;
+import org.pipelineframework.processor.ir.PipelineStepModel;
+
+/**
+ * Enforces ADR-0098 OB-8 placement invariants for structured {@code .par} fork-join steps:
+ *
+ * <ol>
+ *   <li>All arms of a {@code .par} step must execute inside the same single-engine module/segment
+ *       as the enclosing {@code .par} step (no splitting arms across remote coordinator hops).</li>
+ *   <li>A compiler-synthesized anonymous join record ({@code syntheticJoin == true}) must never
+ *       cross a remote module/segment boundary; cross-segment joins require an explicit named
+ *       {@code -> TargetRecord}.</li>
+ * </ol>
+ */
+public final class ParallelJoinPlacementValidator {
+
+    private ParallelJoinPlacementValidator() {
+    }
+
+    /**
+     * Validates placement constraints for all parallel fork-join steps in {@code models}.
+     *
+     * @param models ordered pipeline step models
+     * @param mapping authored runtime placement mapping
+     * @param resolution resolved step-to-module assignments
+     * @throws IllegalStateException when any OB-8 placement invariant is violated
+     */
+    public static void validate(
+        List<PipelineStepModel> models,
+        PipelineRuntimeMapping mapping,
+        PipelineRuntimeMappingResolution resolution
+    ) {
+        if (models == null || models.isEmpty() || mapping == null || resolution == null) {
+            return;
+        }
+        Map<PipelineStepModel, String> assignments = resolution.moduleAssignments();
+        Map<String, String> explicitSteps = mapping.steps();
+
+        for (int i = 0; i < models.size(); i++) {
+            PipelineStepModel model = models.get(i);
+            if (model.parallelContract().isEmpty()) {
+                continue;
+            }
+            ParallelForkJoinContract contract = model.parallelContract().orElseThrow();
+            String parentModule = assignments.getOrDefault(model, explicitSteps.get(contract.stepName()));
+
+            // 1. Verify no arm step is explicitly placed in a different module/segment than the .par step.
+            for (ParallelArmContract arm : contract.arms()) {
+                for (Map<String, Object> armStep : arm.steps()) {
+                    String armStepName = Objects.toString(armStep.get("name"), "");
+                    String armModule = explicitSteps.get(armStepName);
+                    if (armModule == null && armStep.get("service") instanceof String svc) {
+                        armModule = explicitSteps.get(svc);
+                    }
+                    if (armModule != null && parentModule != null && !armModule.equals(parentModule)) {
+                        throw new IllegalStateException(
+                            "Parallel fork-join step '" + contract.stepName()
+                                + "' cannot split arm '" + arm.armName() + "' (step '" + armStepName
+                                + "') across remote modules/segments ('" + parentModule + "' vs '" + armModule
+                                + "'); all .par arms must execute within a single engine segment");
+                    }
+                }
+            }
+
+            // 2. Verify anonymous synthetic join records do not cross into a different module/segment.
+            if (contract.syntheticJoin() && i + 1 < models.size()) {
+                PipelineStepModel next = models.get(i + 1);
+                String nextModule = assignments.get(next);
+                if (next.remoteExecution() != null
+                    || (parentModule != null && nextModule != null && !parentModule.equals(nextModule))) {
+                    throw new IllegalStateException(
+                        "Anonymous .par join record '" + contract.joinTypeName()
+                            + "' from step '" + contract.stepName()
+                            + "' cannot cross a remote module/segment boundary ('" + parentModule
+                            + "' -> '" + nextModule
+                            + "'); declare an explicit '-> TargetRecord' on .par or project it locally first");
+                }
+            }
+        }
+    }
+}
