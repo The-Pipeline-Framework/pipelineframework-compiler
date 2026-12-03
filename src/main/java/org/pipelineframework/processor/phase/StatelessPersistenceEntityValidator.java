@@ -118,18 +118,6 @@ final class StatelessPersistenceEntityValidator {
             }
             collectAspectCandidates(aspect, steps, template, candidates);
         }
-
-        if (statelessConfiguredGlobally
-            && template != null
-            && template.dialect() == PipelineTemplateDialect.V3
-            && template.typeModel() != null) {
-            for (var typeDef : template.typeModel().definitions().values()) {
-                template.typeModel().representationMapping(typeDef.name(), "persistence")
-                    .flatMap(RepresentationMapping::representationType)
-                    .filter(name -> !name.isBlank())
-                    .ifPresent(candidates::add);
-            }
-        }
         return candidates;
     }
 

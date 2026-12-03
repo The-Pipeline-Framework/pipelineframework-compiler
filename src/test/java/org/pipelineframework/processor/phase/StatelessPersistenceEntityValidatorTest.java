@@ -124,6 +124,133 @@ class StatelessPersistenceEntityValidatorTest {
         assertTrue(errors.isEmpty(), () -> "Managed provider should allow @OneToMany, got: " + errors);
     }
 
+    @Test
+    void ignoresUnobservedV3PersistenceRepresentationUnderGlobalStatelessProvider() throws Exception {
+        Path jpaDir = tempDir.resolve("jakarta/persistence");
+        Path entityDir = tempDir.resolve("com/example/entity");
+        Files.createDirectories(jpaDir);
+        Files.createDirectories(entityDir);
+
+        Files.writeString(jpaDir.resolve("Entity.java"),
+            "package jakarta.persistence; public @interface Entity {}");
+        Files.writeString(jpaDir.resolve("CascadeType.java"),
+            "package jakarta.persistence; public enum CascadeType { ALL, PERSIST, MERGE, REMOVE, REFRESH, DETACH }");
+        Files.writeString(jpaDir.resolve("FetchType.java"),
+            "package jakarta.persistence; public enum FetchType { LAZY, EAGER }");
+        Files.writeString(jpaDir.resolve("OneToMany.java"),
+            "package jakarta.persistence; public @interface OneToMany { CascadeType[] cascade() default {}; FetchType fetch() default FetchType.LAZY; }");
+        Files.writeString(entityDir.resolve("ObservedFlatPayment.java"), """
+            package com.example.entity;
+            import jakarta.persistence.Entity;
+            @Entity
+            public class ObservedFlatPayment {
+                private String id;
+            }
+            """);
+        Files.writeString(entityDir.resolve("UnusedCustomer.java"), """
+            package com.example.entity;
+            import java.util.List;
+            import jakarta.persistence.Entity;
+            import jakarta.persistence.OneToMany;
+            @Entity
+            public class UnusedCustomer {
+                @OneToMany
+                private List<String> orders;
+            }
+            """);
+
+        List<String> capturedErrors = new ArrayList<>();
+        AbstractProcessor processor = new AbstractProcessor() {
+            private boolean ran;
+
+            @Override
+            public Set<String> getSupportedAnnotationTypes() {
+                return Set.of("*");
+            }
+
+            @Override
+            public SourceVersion getSupportedSourceVersion() {
+                return SourceVersion.RELEASE_21;
+            }
+
+            @Override
+            public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment roundEnv) {
+                if (ran || roundEnv.processingOver()) {
+                    return false;
+                }
+                ran = true;
+                PipelineCompilationContext ctx = mock(PipelineCompilationContext.class);
+                PipelineCompilerDiagnostics diagnostics = mock(PipelineCompilerDiagnostics.class);
+                org.mockito.Mockito.doAnswer(invocation -> {
+                    capturedErrors.add(invocation.getArgument(0));
+                    return null;
+                }).when(diagnostics).error(org.mockito.ArgumentMatchers.anyString());
+
+                org.pipelineframework.config.template.PipelineTemplateConfig template =
+                    mock(org.pipelineframework.config.template.PipelineTemplateConfig.class);
+                org.pipelineframework.config.template.PipelineTemplateTypeModel typeModel =
+                    mock(org.pipelineframework.config.template.PipelineTemplateTypeModel.class);
+                org.pipelineframework.config.template.RepresentationMapping paymentRep =
+                    mock(org.pipelineframework.config.template.RepresentationMapping.class);
+                org.pipelineframework.config.template.RepresentationMapping customerRep =
+                    mock(org.pipelineframework.config.template.RepresentationMapping.class);
+                when(paymentRep.representationType()).thenReturn(java.util.Optional.of("com.example.entity.ObservedFlatPayment"));
+                when(customerRep.representationType()).thenReturn(java.util.Optional.of("com.example.entity.UnusedCustomer"));
+                when(template.dialect()).thenReturn(org.pipelineframework.config.template.PipelineTemplateDialect.V3);
+                when(template.typeModel()).thenReturn(typeModel);
+                when(typeModel.representationMapping("Payment", "persistence")).thenReturn(java.util.Optional.of(paymentRep));
+                when(typeModel.representationMapping("Customer", "persistence")).thenReturn(java.util.Optional.of(customerRep));
+
+                when(ctx.getProcessingEnv()).thenReturn(processingEnv);
+                when(ctx.getCompilerDiagnostics()).thenReturn(diagnostics);
+                when(ctx.getPipelineTemplateConfig()).thenReturn(template);
+                when(ctx.getCompilerOptions()).thenReturn(new PipelineCompilerOptions(
+                    Map.of("persistence.provider.class", StatelessPersistenceEntityValidator.STATELESS_PROVIDER_FQCN)));
+
+                PipelineAspectModel persistenceAspect = new PipelineAspectModel(
+                    "persistence",
+                    AspectScope.STEPS,
+                    AspectPosition.AFTER_STEP,
+                    0,
+                    Map.of(
+                        "pluginImplementationClass", "org.pipelineframework.plugin.persistence.PersistenceService",
+                        "targetSteps", List.of("ProcessPayment")));
+                when(ctx.getAspectModels()).thenReturn(List.of(persistenceAspect));
+
+                ClassName paymentDomain = ClassName.get("com.example.domain", "Payment");
+                PipelineStepModel step = new PipelineStepModel.Builder()
+                    .serviceName("ProcessPaymentService")
+                    .servicePackage("com.example.service")
+                    .serviceClassName(ClassName.get("com.example.service", "ProcessPaymentService"))
+                    .streamingShape(StreamingShape.UNARY_UNARY)
+                    .executionMode(ExecutionMode.DEFAULT)
+                    .inputMapping(new TypeMapping(paymentDomain, null, false))
+                    .outputMapping(new TypeMapping(paymentDomain, null, false))
+                    .enabledTargets(Set.of())
+                    .build();
+                when(ctx.getStepModels()).thenReturn(List.of(step));
+
+                new StatelessPersistenceEntityValidator().validate(ctx);
+                return false;
+            }
+        };
+
+        var compiler = ToolProvider.getSystemJavaCompiler();
+        var diagnostics = new DiagnosticCollector<JavaFileObject>();
+        Path outDir = Files.createDirectories(tempDir.resolve("out-unobserved"));
+        try (var manager = compiler.getStandardFileManager(diagnostics, null, null);
+             var walk = Files.walk(tempDir)) {
+            List<Path> sources = walk.filter(p -> p.toString().endsWith(".java")).toList();
+            var task = compiler.getTask(null, manager, diagnostics,
+                List.of("-d", outDir.toString()), null, manager.getJavaFileObjectsFromPaths(sources));
+            task.setProcessors(List.of(processor));
+            assertTrue(task.call(), () -> "Test fixture compilation failed: " + diagnostics.getDiagnostics());
+        }
+
+        assertTrue(capturedErrors.isEmpty(),
+            () -> "Unobserved V3 Customer persistence mapping should not be validated, got: " + capturedErrors);
+    }
+
     private List<String> runValidatorOnEntity(
         String entitySimpleName,
         String entitySource,
