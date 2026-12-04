@@ -257,7 +257,7 @@ public class LocalClientStepRenderer implements PipelineRenderer<LocalBinding> {
                         .addModifiers(Modifier.PUBLIC)
                         .returns(boolean.class)
                         .addStatement("return this.service instanceof $T<?> sideEffect && sideEffect.supportsStreamExecution()",
-                            RuntimeSymbols.REACTIVE_SIDE_EFFECT_SERVICE)
+                            RuntimeSymbols.REACTIVE_STREAM_SIDE_EFFECT_SERVICE)
                         .build());
                     clientStepBuilder.addMethod(MethodSpec.methodBuilder("applyStream")
                         .addAnnotation(Override.class)
@@ -268,9 +268,9 @@ public class LocalClientStepRenderer implements PipelineRenderer<LocalBinding> {
                         .returns(ParameterizedTypeName.get(RuntimeSymbols.MULTI, outputType))
                         .addParameter(ParameterizedTypeName.get(RuntimeSymbols.MULTI, inputType), "inputs")
                         .beginControlFlow("if (this.service instanceof $T<?> sideEffect && sideEffect.supportsStreamExecution())",
-                            RuntimeSymbols.REACTIVE_SIDE_EFFECT_SERVICE)
+                            RuntimeSymbols.REACTIVE_STREAM_SIDE_EFFECT_SERVICE)
                         .addStatement("return $T.traceMulti($S, $S, (($T<$T>) sideEffect).process(inputs))",
-                            tracing, rpcServiceName, rpcMethodName, RuntimeSymbols.REACTIVE_SIDE_EFFECT_SERVICE, inputType)
+                            tracing, rpcServiceName, rpcMethodName, RuntimeSymbols.REACTIVE_STREAM_SIDE_EFFECT_SERVICE, inputType)
                         .endControlFlow()
                         .addStatement("return $T.super.applyStream(inputs)", RuntimeSymbols.STEP_SIDE_EFFECT)
                         .build());

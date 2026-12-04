@@ -41,6 +41,7 @@ final class StatelessPersistenceEntityValidator {
         "org.pipelineframework.plugin.persistence.PersistenceService";
 
     private static final String JPA_ENTITY = "jakarta.persistence.Entity";
+    private static final String JPA_ENTITY_LISTENERS = "jakarta.persistence.EntityListeners";
     private static final Set<String> UNSUPPORTED_COLLECTION_ASSOCIATIONS = Set.of(
         "jakarta.persistence.OneToMany",
         "jakarta.persistence.ManyToMany",
@@ -48,24 +49,28 @@ final class StatelessPersistenceEntityValidator {
     private static final Set<String> SINGLE_VALUED_ASSOCIATIONS = Set.of(
         "jakarta.persistence.OneToOne",
         "jakarta.persistence.ManyToOne");
+    private static final Set<String> UNSUPPORTED_POST_CALLBACKS = Set.of(
+        "jakarta.persistence.PostPersist",
+        "jakarta.persistence.PostUpdate");
 
     void validate(PipelineCompilationContext ctx) {
         if (ctx == null || ctx.getProcessingEnv() == null) {
             return;
         }
         List<PipelineAspectModel> persistenceAspects = findPersistenceAspects(ctx.getAspectModels());
-        boolean statelessConfiguredGlobally = isStatelessProvider(
-            ctx.getCompilerOptions().asMap().get("persistence.provider.class"));
-        boolean statelessConfiguredOnAspect = persistenceAspects.stream()
-            .anyMatch(aspect -> isStatelessProvider(aspectProviderClass(aspect)));
-
-        if (!statelessConfiguredGlobally && !statelessConfiguredOnAspect) {
+        if (persistenceAspects.isEmpty()) {
             return;
         }
+        String globalProvider = ctx.getCompilerOptions() == null
+            ? null
+            : ctx.getCompilerOptions().asMap().get("persistence.provider.class");
 
         Elements elements = ctx.getProcessingEnv().getElementUtils();
         Set<String> candidateEntityTypes = resolveCandidateEntityTypes(
-            ctx, persistenceAspects, statelessConfiguredGlobally);
+            ctx, persistenceAspects, globalProvider);
+        if (candidateEntityTypes.isEmpty()) {
+            return;
+        }
 
         for (String entityClassName : candidateEntityTypes) {
             TypeElement entityType = elements.getTypeElement(entityClassName);
@@ -103,17 +108,23 @@ final class StatelessPersistenceEntityValidator {
         return STATELESS_PROVIDER_FQCN.equals(trimmed) || STATELESS_PROVIDER_SIMPLE.equals(trimmed);
     }
 
+    static boolean isStatelessActive(String configured) {
+        return configured == null || configured.isBlank() || isStatelessProvider(configured);
+    }
+
     private Set<String> resolveCandidateEntityTypes(
         PipelineCompilationContext ctx,
         List<PipelineAspectModel> persistenceAspects,
-        boolean statelessConfiguredGlobally
+        String globalProvider
     ) {
         Set<String> candidates = new LinkedHashSet<>();
         PipelineTemplateConfig template = ctx.getPipelineTemplateConfig();
         List<PipelineStepModel> steps = ctx.getStepModels() == null ? List.of() : ctx.getStepModels();
 
         for (PipelineAspectModel aspect : persistenceAspects) {
-            if (!statelessConfiguredGlobally && !isStatelessProvider(aspectProviderClass(aspect))) {
+            String aspectProvider = aspectProviderClass(aspect);
+            String effectiveProvider = aspectProvider.isBlank() ? globalProvider : aspectProvider;
+            if (!isStatelessActive(effectiveProvider)) {
                 continue;
             }
             collectAspectCandidates(aspect, steps, template, candidates);
@@ -228,6 +239,14 @@ final class StatelessPersistenceEntityValidator {
             if ("java.lang.Object".contentEquals(current.getQualifiedName())) {
                 break;
             }
+            if (hasAnnotation(current, JPA_ENTITY_LISTENERS)) {
+                ctx.getCompilerDiagnostics().error(
+                    "Entity '" + rootEntity.getQualifiedName() + "' (via '" + current.getQualifiedName()
+                        + "') declares @EntityListeners, which is incompatible with the default "
+                        + STATELESS_PROVIDER_SIMPLE + " (Mutiny.StatelessSession does not execute external "
+                        + "JPA entity listeners). Move the logic into @PrePersist/@PreUpdate or opt in to "
+                        + "managed JPA with -Apersistence.provider.class=org.pipelineframework.plugin.persistence.provider.ReactivePanachePersistenceProvider.");
+            }
             for (Element enclosed : current.getEnclosedElements()) {
                 if (enclosed.getKind() != ElementKind.FIELD && enclosed.getKind() != ElementKind.METHOD) {
                     continue;
@@ -251,28 +270,37 @@ final class StatelessPersistenceEntityValidator {
             if (UNSUPPORTED_COLLECTION_ASSOCIATIONS.contains(annotationName)) {
                 ctx.getCompilerDiagnostics().error(
                     "Entity '" + entityName + "' member '" + memberName + "' declares @"
-                        + simpleName(annotationName) + ", which is incompatible with "
+                        + simpleName(annotationName) + ", which is incompatible with the default "
                         + STATELESS_PROVIDER_SIMPLE + " (Mutiny.StatelessSession does not manage "
                         + "collection associations or JPA cascades). Map to a flat snapshot entity "
-                        + "or use ReactivePanachePersistenceProvider.");
+                        + "or opt in to managed JPA with -Apersistence.provider.class=org.pipelineframework.plugin.persistence.provider.ReactivePanachePersistenceProvider.");
+                continue;
+            }
+            if (UNSUPPORTED_POST_CALLBACKS.contains(annotationName)) {
+                ctx.getCompilerDiagnostics().error(
+                    "Entity '" + entityName + "' member '" + memberName + "' declares @"
+                        + simpleName(annotationName) + ", which is incompatible with the default "
+                        + STATELESS_PROVIDER_SIMPLE + " (Mutiny.StatelessSession does not invoke post-commit "
+                        + "JPA entity callbacks). Remove the callback or opt in to managed JPA with "
+                        + "-Apersistence.provider.class=org.pipelineframework.plugin.persistence.provider.ReactivePanachePersistenceProvider.");
                 continue;
             }
             if (SINGLE_VALUED_ASSOCIATIONS.contains(annotationName)) {
                 if (hasNonEmptyCascade(mirror)) {
                     ctx.getCompilerDiagnostics().error(
                         "Entity '" + entityName + "' member '" + memberName + "' declares @"
-                            + simpleName(annotationName) + "(cascade=...), which is incompatible with "
+                            + simpleName(annotationName) + "(cascade=...), which is incompatible with the default "
                             + STATELESS_PROVIDER_SIMPLE + " (Mutiny.StatelessSession does not execute "
-                            + "JPA cascades). Map to a flat snapshot entity or use "
-                            + "ReactivePanachePersistenceProvider.");
+                            + "JPA cascades). Map to a flat snapshot entity or opt in to managed JPA with "
+                            + "-Apersistence.provider.class=org.pipelineframework.plugin.persistence.provider.ReactivePanachePersistenceProvider.");
                 }
                 if (hasLazyFetch(mirror)) {
                     ctx.getCompilerDiagnostics().error(
                         "Entity '" + entityName + "' member '" + memberName + "' declares @"
-                            + simpleName(annotationName) + "(fetch=LAZY), which is incompatible with "
+                            + simpleName(annotationName) + "(fetch=LAZY), which is incompatible with the default "
                             + STATELESS_PROVIDER_SIMPLE + " (Mutiny.StatelessSession has no first-level "
                             + "persistence context for lazy proxies). Map to a flat snapshot entity or "
-                            + "use ReactivePanachePersistenceProvider.");
+                            + "opt in to managed JPA with -Apersistence.provider.class=org.pipelineframework.plugin.persistence.provider.ReactivePanachePersistenceProvider.");
                 }
             }
         }

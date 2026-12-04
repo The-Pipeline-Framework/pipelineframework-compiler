@@ -125,6 +125,70 @@ class StatelessPersistenceEntityValidatorTest {
     }
 
     @Test
+    void validatesByDefaultWhenProviderClassIsUnsetAndRejectsEntityListenersAndPostCallbacks() throws Exception {
+        List<String> errors = runValidatorOnEntity(
+            "DefaultStatelessViolations",
+            """
+            package com.example.entity;
+            import java.util.List;
+            import jakarta.persistence.Entity;
+            import jakarta.persistence.EntityListeners;
+            import jakarta.persistence.OneToMany;
+            import jakarta.persistence.PostPersist;
+            import jakarta.persistence.PostUpdate;
+            import jakarta.persistence.PrePersist;
+            import jakarta.persistence.PreUpdate;
+            @Entity
+            @EntityListeners(Object.class)
+            public class DefaultStatelessViolations {
+                @OneToMany
+                private List<String> items;
+                @PrePersist
+                protected void prePersist() {}
+                @PreUpdate
+                protected void preUpdate() {}
+                @PostPersist
+                protected void postPersist() {}
+                @PostUpdate
+                protected void postUpdate() {}
+            }
+            """,
+            "");
+
+        assertTrue(errors.stream().anyMatch(e -> e.contains("@EntityListeners")));
+        assertTrue(errors.stream().anyMatch(e -> e.contains("@OneToMany")));
+        assertTrue(errors.stream().anyMatch(e -> e.contains("@PostPersist")));
+        assertTrue(errors.stream().anyMatch(e -> e.contains("@PostUpdate")));
+        assertFalse(errors.stream().anyMatch(e -> e.contains("@PrePersist") && e.contains("declares @PrePersist")),
+            () -> "@PrePersist should be allowed under stateless provider, got: " + errors);
+        assertFalse(errors.stream().anyMatch(e -> e.contains("@PreUpdate") && e.contains("declares @PreUpdate")),
+            () -> "@PreUpdate should be allowed under stateless provider, got: " + errors);
+    }
+
+    @Test
+    void acceptsPrePersistAndPreUpdateUnderDefaultStatelessProvider() throws Exception {
+        List<String> errors = runValidatorOnEntity(
+            "ValidPrePersistEntity",
+            """
+            package com.example.entity;
+            import jakarta.persistence.Entity;
+            import jakarta.persistence.PrePersist;
+            import jakarta.persistence.PreUpdate;
+            @Entity
+            public class ValidPrePersistEntity {
+                private String id;
+                @PrePersist
+                protected void computeId() {}
+                @PreUpdate
+                protected void validateUpdate() {}
+            }
+            """,
+            null);
+
+        assertTrue(errors.isEmpty(), () -> "Expected @PrePersist/@PreUpdate entity to pass, got: " + errors);
+    }
+
+    @Test
     void ignoresUnobservedV3PersistenceRepresentationUnderGlobalStatelessProvider() throws Exception {
         Path jpaDir = tempDir.resolve("jakarta/persistence");
         Path entityDir = tempDir.resolve("com/example/entity");
@@ -277,6 +341,16 @@ class StatelessPersistenceEntityValidatorTest {
             "package jakarta.persistence; public @interface ManyToOne { CascadeType[] cascade() default {}; FetchType fetch() default FetchType.EAGER; }");
         Files.writeString(jpaDir.resolve("OneToOne.java"),
             "package jakarta.persistence; public @interface OneToOne { CascadeType[] cascade() default {}; FetchType fetch() default FetchType.EAGER; }");
+        Files.writeString(jpaDir.resolve("EntityListeners.java"),
+            "package jakarta.persistence; public @interface EntityListeners { Class<?>[] value(); }");
+        Files.writeString(jpaDir.resolve("PrePersist.java"),
+            "package jakarta.persistence; public @interface PrePersist {}");
+        Files.writeString(jpaDir.resolve("PreUpdate.java"),
+            "package jakarta.persistence; public @interface PreUpdate {}");
+        Files.writeString(jpaDir.resolve("PostPersist.java"),
+            "package jakarta.persistence; public @interface PostPersist {}");
+        Files.writeString(jpaDir.resolve("PostUpdate.java"),
+            "package jakarta.persistence; public @interface PostUpdate {}");
         Files.writeString(entityDir.resolve(entitySimpleName + ".java"), entitySource);
 
         List<String> capturedErrors = new ArrayList<>();
@@ -326,7 +400,9 @@ class StatelessPersistenceEntityValidatorTest {
             when(ctx.getProcessingEnv()).thenReturn(processingEnv);
             when(ctx.getCompilerDiagnostics()).thenReturn(diagnostics);
             when(ctx.getCompilerOptions()).thenReturn(new PipelineCompilerOptions(
-                Map.of("persistence.provider.class", providerClassOption)));
+                providerClassOption == null
+                    ? Map.of()
+                    : Map.of("persistence.provider.class", providerClassOption)));
 
             PipelineAspectModel persistenceAspect = new PipelineAspectModel(
                 "persistence",

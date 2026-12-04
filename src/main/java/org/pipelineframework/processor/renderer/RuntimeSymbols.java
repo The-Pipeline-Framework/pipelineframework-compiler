@@ -19,6 +19,8 @@ final class RuntimeSymbols {
     static final ClassName REACTIVE_SERVICE = type("org.pipelineframework.service", "ReactiveService");
     static final ClassName REACTIVE_SIDE_EFFECT_SERVICE =
         type("org.pipelineframework.service", "ReactiveSideEffectService");
+    static final ClassName REACTIVE_STREAM_SIDE_EFFECT_SERVICE =
+        type("org.pipelineframework.service", "ReactiveStreamSideEffectService");
     static final ClassName REACTIVE_STREAMING_SERVICE = type("org.pipelineframework.service", "ReactiveStreamingService");
     static final ClassName REACTIVE_STREAMING_CLIENT_SERVICE =
         type("org.pipelineframework.service", "ReactiveStreamingClientService");

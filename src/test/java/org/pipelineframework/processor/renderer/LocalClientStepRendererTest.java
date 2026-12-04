@@ -159,6 +159,7 @@ class LocalClientStepRendererTest {
         assertTrue(source.contains("hints.orderingRequirement()"));
         assertTrue(source.contains("hints.threadSafety()"));
         assertTrue(source.contains("supportsStreamExecution()"));
+        assertTrue(source.contains("ReactiveStreamSideEffectService"));
         assertTrue(source.contains("applyStream(Multi<PaymentRecord> inputs)"));
         assertTrue(source.contains("LocalClientTracing.traceMulti"));
 
