@@ -130,7 +130,17 @@ public class CommandClientStepRenderer {
         }
         Map<String, Object> completionMetadata = Map.of();
         if (model.deferredCompletionSelection().filter(completion -> completion.callback().isPresent()).isPresent()) {
+            var callbackCompletion = model.deferredCompletionSelection().orElseThrow();
             completionMetadata = addCallbackCompletion(typeBuilder, model);
+            if (callbackCompletion.inlineProjector().isPresent() && callbackCompletion.completionProjector().isPresent()) {
+                new InlineAwaitProjectorRenderer().render(
+                    callbackCompletion.completionProjector().orElseThrow(),
+                    callbackCompletion.inlineProjector().orElseThrow(),
+                    domainInputType,
+                    callbackCompletion.completionPayloadType().orElseThrow(),
+                    domainOutputType,
+                    ctx);
+            }
         }
         if (inputMapper != null) {
             typeBuilder.addField(inputMapper);

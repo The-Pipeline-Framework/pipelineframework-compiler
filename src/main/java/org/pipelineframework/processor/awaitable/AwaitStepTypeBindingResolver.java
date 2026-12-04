@@ -155,12 +155,18 @@ public final class AwaitStepTypeBindingResolver {
             return Optional.empty();
         }
         if (completion.completion().isPresent()
+            && completion.completion().orElseThrow().inlineProjector().isEmpty()
             && !validateProjector(ctx, step.name(), completion.completion().orElseThrow(),
                 projectorContext.orElseThrow(), operationOutput.orElseThrow(), completion.callback().isPresent(),
                 payloadType.orElseThrow(), branch.map(org.pipelineframework.processor.ir.AwaitBranchSelection::completionType)
                     .or(() -> finalOutput).orElseThrow())) {
             return Optional.empty();
         }
+        boolean ackAware = completion.callback().isPresent() && completion.completion().isPresent()
+            && completion.completion().orElseThrow().inlineProjector().isEmpty()
+            && genericInterfaces.resolve(ctx.getProcessingEnv().getElementUtils().getTypeElement(
+                completion.completion().orElseThrow().projector().canonicalName()), COMMAND_PROJECTOR,
+                ctx.getProcessingEnv()).isPresent();
         return Optional.of(new AwaitStepTypeBinding(
             operationOutput.orElseThrow(), finalOutput.orElseThrow(),
             definitionSteps.stream()
@@ -168,10 +174,7 @@ public final class AwaitStepTypeBindingResolver {
                 .findFirst().orElseThrow().outputTypeName(),
             completion.completion().map(DeferredCompletionDefinition.CompletionProjectionDefinition::type),
             payloadType,
-            completion.callback().isPresent() && completion.completion().isPresent()
-                && genericInterfaces.resolve(ctx.getProcessingEnv().getElementUtils().getTypeElement(
-                    completion.completion().orElseThrow().projector().canonicalName()), COMMAND_PROJECTOR,
-                    ctx.getProcessingEnv()).isPresent(), branch));
+            ackAware, branch));
     }
 
     private Optional<AwaitStepTypeBinding> explicitBinding(

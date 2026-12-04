@@ -83,9 +83,7 @@ final class TypeScriptStubRenderer {
         sb.append("  }\n");
         sb.append("}\n\n");
 
-        List<CompiledStep> foreignSteps = plan.steps().stream()
-            .filter(s -> s.host() == StepHost.FOREIGN_FUNCTION)
-            .toList();
+        List<CompiledStep> foreignSteps = plan.allForeignSteps();
         sb.append("/** Author-supplied pure business function implementations for this pipeline. */\n");
         sb.append("export interface FunctionHandlers {\n");
         for (CompiledStep step : foreignSteps) {
@@ -587,10 +585,7 @@ final class TypeScriptStubRenderer {
         sb.append("    try {\n");
 
         // Foreign function routes
-        for (CompiledStep step : plan.steps()) {
-            if (step.host() != StepHost.FOREIGN_FUNCTION) {
-                continue;
-            }
+        for (CompiledStep step : plan.allForeignSteps()) {
             String endpoint = step.endpointPath().orElseThrow();
             sb.append("      if (path === '").append(escapeJs(endpoint)).append("') {\n");
             switch (step.cardinality()) {

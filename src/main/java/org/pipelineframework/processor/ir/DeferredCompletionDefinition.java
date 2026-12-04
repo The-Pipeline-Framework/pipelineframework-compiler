@@ -115,10 +115,30 @@ public record DeferredCompletionDefinition(
     }
 
     /** Request-aware projection from an untrusted completion payload to the step output. */
-    public record CompletionProjectionDefinition(String type, ClassName projector) {
+    public record CompletionProjectionDefinition(
+        String type,
+        ClassName projector,
+        Optional<org.pipelineframework.config.expression.InlineAwaitProjectorContract> inlineProjector
+    ) {
+        public CompletionProjectionDefinition(String type, ClassName projector) {
+            this(type, projector, Optional.empty());
+        }
+
+        public static CompletionProjectionDefinition inline(
+            String type,
+            ClassName generatedProjectorClassName,
+            org.pipelineframework.config.expression.InlineAwaitProjectorContract inlineProjector
+        ) {
+            return new CompletionProjectionDefinition(
+                type,
+                Objects.requireNonNull(generatedProjectorClassName, "generatedProjectorClassName must not be null"),
+                Optional.of(Objects.requireNonNull(inlineProjector, "inlineProjector must not be null")));
+        }
+
         public CompletionProjectionDefinition {
             type = requireText(type, "completion.type");
             Objects.requireNonNull(projector, "completion.projector must not be null");
+            inlineProjector = inlineProjector == null ? Optional.empty() : inlineProjector;
         }
     }
 }

@@ -33,4 +33,8 @@ public enum GenerationTarget {
     QUERY_CLIENT_STEP,
     /** Generated adapter for runtime selection of one explicitly exposed bound operation. */
     DYNAMIC_OPERATION_CLIENT_STEP,
+    /** Generated pure inline expression step (.project, .route, or .guard; ADR-0097). */
+    EXPRESSION_STEP,
+    /** Generated structured single-engine parallel fork-join step (.par; ADR-0098). */
+    PARALLEL_JOIN_STEP,
 }

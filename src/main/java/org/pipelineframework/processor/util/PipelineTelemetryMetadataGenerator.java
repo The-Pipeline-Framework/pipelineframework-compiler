@@ -459,7 +459,9 @@ public class PipelineTelemetryMetadataGenerator {
             .filter(model -> model.enabledTargets().contains(target)
                 || model.enabledTargets().contains(GenerationTarget.COMMAND_CLIENT_STEP)
                 || model.enabledTargets().contains(GenerationTarget.QUERY_CLIENT_STEP)
-                || model.enabledTargets().contains(GenerationTarget.DYNAMIC_OPERATION_CLIENT_STEP))
+                || model.enabledTargets().contains(GenerationTarget.DYNAMIC_OPERATION_CLIENT_STEP)
+                || model.enabledTargets().contains(GenerationTarget.EXPRESSION_STEP)
+                || model.enabledTargets().contains(GenerationTarget.PARALLEL_JOIN_STEP))
             .toList();
     }
 
@@ -872,12 +874,23 @@ public class PipelineTelemetryMetadataGenerator {
         if (configStep != null && "command".equalsIgnoreCase(configStep.kind())) {
             return "command";
         }
+        if (configStep != null && "parallel".equalsIgnoreCase(configStep.kind())) {
+            return "parallel";
+        }
         return "primary";
     }
 
     private String resolveBaseActorKind(PipelineYamlStep configStep) {
         if (configStep != null && "command".equalsIgnoreCase(configStep.kind())) {
             return configStep.command();
+        }
+        if (configStep != null && "parallel".equalsIgnoreCase(configStep.kind())) {
+            return "parallel-fork-join";
+        }
+        if (configStep != null && "expression".equalsIgnoreCase(configStep.kind())) {
+            return configStep.inlineExpression()
+                .map(expr -> "inline-" + expr.kind().name().toLowerCase(java.util.Locale.ROOT))
+                .orElse("inline-expression");
         }
         if (configStep == null || configStep.awaitConfig() == null || configStep.awaitConfig().transport().isEmpty()) {
             return null;

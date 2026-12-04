@@ -66,6 +66,18 @@ public enum StepExecutionShape {
                 throw new IllegalArgumentException("pipelineReference cannot be blank for PIPELINE steps");
             }
         }
+    },
+    EXPRESSION(StepKind.EXPRESSION) {
+        @Override void validate(Contract c) {
+            requireNoAuthoredExecution(c);
+            requireTypes(c);
+        }
+    },
+    PARALLEL(StepKind.PARALLEL) {
+        @Override void validate(Contract c) {
+            requireNoAuthoredExecution(c);
+            requireTypes(c);
+        }
     };
 
     private final StepKind kind;
@@ -85,6 +97,8 @@ public enum StepExecutionShape {
             case COMMAND -> COMMAND;
             case QUERY -> QUERY;
             case PIPELINE -> PIPELINE;
+            case EXPRESSION -> EXPRESSION;
+            case PARALLEL -> PARALLEL;
         };
     }
 
