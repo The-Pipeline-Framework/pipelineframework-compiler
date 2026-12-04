@@ -189,9 +189,10 @@ public class PipelineStepProcessor extends AbstractProcessingTool {
         }
 
         Path basePath = Path.of(baseDir);
-        if (Files.exists(basePath.resolve("pipeline.yaml"))) {
+        if (Files.exists(basePath.resolve("pipeline.tpl")) || Files.exists(basePath.resolve("pipeline.yaml"))) {
             return true;
         }
-        return Files.exists(basePath.resolve(Path.of("src", "main", "resources", "pipeline.yaml")));
+        return Files.exists(basePath.resolve(Path.of("src", "main", "resources", "pipeline.tpl")))
+            || Files.exists(basePath.resolve(Path.of("src", "main", "resources", "pipeline.yaml")));
     }
 }
