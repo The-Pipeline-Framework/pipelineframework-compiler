@@ -250,54 +250,60 @@ class TplCompilerIntegrationTest {
 
     @Test
     void pipelineContractGeneratorReusesCommittedIdlLockfileAcrossYamlToTplMigration(@TempDir Path temp) throws Exception {
-        Path moduleDir = temp.resolve("module");
-        Path configDir = moduleDir.resolve("config");
-        Files.createDirectories(configDir);
+        for (String basename : List.of("pipeline", "orders")) {
+            Path caseDir = temp.resolve(basename);
+            Path moduleDir = caseDir.resolve("module");
+            Path configDir = moduleDir.resolve("config");
+            Files.createDirectories(configDir);
 
-        Path yamlConfig = configDir.resolve("pipeline.yaml");
-        Files.writeString(yamlConfig, FULL_V3_YAML);
+            Path yamlConfig = configDir.resolve(basename + ".yaml");
+            Files.writeString(yamlConfig, FULL_V3_YAML);
 
-        Path yamlProtoOut = temp.resolve("proto-yaml");
-        Path yamlJavaOut = temp.resolve("java-yaml");
-        String prevBootstrap = System.setProperty("pipeline.idl.bootstrap", "true");
-        try {
-            new org.pipelineframework.proto.PipelineProtoGenerator().generate(moduleDir, yamlConfig, yamlProtoOut);
-        } finally {
-            if (prevBootstrap == null) {
-                System.clearProperty("pipeline.idl.bootstrap");
-            } else {
-                System.setProperty("pipeline.idl.bootstrap", prevBootstrap);
+            Path yamlProtoOut = caseDir.resolve("proto-yaml");
+            Path yamlJavaOut = caseDir.resolve("java-yaml");
+            String prevBootstrap = System.setProperty("pipeline.idl.bootstrap", "true");
+            try {
+                new org.pipelineframework.proto.PipelineProtoGenerator().generate(moduleDir, yamlConfig, yamlProtoOut);
+            } finally {
+                if (prevBootstrap == null) {
+                    System.clearProperty("pipeline.idl.bootstrap");
+                } else {
+                    System.setProperty("pipeline.idl.bootstrap", prevBootstrap);
+                }
+            }
+            Path committedIdl = configDir.resolve(basename + ".idl.json");
+            assertTrue(Files.isRegularFile(committedIdl), "Expected bootstrapped " + basename + ".idl.json");
+            String originalIdlBytes = Files.readString(committedIdl);
+            new org.pipelineframework.proto.PipelineJavaDomainGenerator()
+                .generate(moduleDir, java.util.Optional.of(yamlConfig), java.util.Optional.of(yamlJavaOut));
+
+            Files.delete(yamlConfig);
+            Path tplConfig = configDir.resolve(basename + ".tpl");
+            Files.writeString(tplConfig, FULL_V3_TPL);
+
+            Path tplProtoOut = caseDir.resolve("proto-tpl");
+            Path tplJavaOut = caseDir.resolve("java-tpl");
+            new org.pipelineframework.proto.PipelineProtoGenerator().generate(moduleDir, tplConfig, tplProtoOut);
+            new org.pipelineframework.proto.PipelineJavaDomainGenerator()
+                .generate(moduleDir, java.util.Optional.of(tplConfig), java.util.Optional.of(tplJavaOut));
+
+            assertEquals(originalIdlBytes, Files.readString(committedIdl),
+                "IDL lockfile must remain unchanged for basename '" + basename + "'");
+            assertEquals(
+                Files.readString(yamlProtoOut.resolve("pipeline-types.proto")),
+                Files.readString(tplProtoOut.resolve("pipeline-types.proto")),
+                "Generated pipeline-types.proto must be byte-identical after migrating " + basename + ".yaml -> " + basename + ".tpl");
+            assertEquals(
+                Files.readString(yamlJavaOut.resolve("com/example/invoice/domain/InvoiceBatch.java")),
+                Files.readString(tplJavaOut.resolve("com/example/invoice/domain/InvoiceBatch.java")),
+                "Generated Java domain record must be byte-identical after migrating " + basename + ".yaml -> " + basename + ".tpl");
+
+            if ("pipeline".equals(basename)) {
+                Path combinedOut = caseDir.resolve("combined-proto");
+                PipelineContractGenerator.generate(moduleDir, null, combinedOut);
+                assertTrue(Files.isRegularFile(combinedOut.resolve("pipeline-types.proto")));
             }
         }
-        Path committedIdl = configDir.resolve("pipeline.idl.json");
-        assertTrue(Files.isRegularFile(committedIdl), "Expected bootstrapped pipeline.idl.json");
-        String originalIdlBytes = Files.readString(committedIdl);
-        new org.pipelineframework.proto.PipelineJavaDomainGenerator()
-            .generate(moduleDir, java.util.Optional.of(yamlConfig), java.util.Optional.of(yamlJavaOut));
-
-        Files.delete(yamlConfig);
-        Path tplConfig = configDir.resolve("pipeline.tpl");
-        Files.writeString(tplConfig, FULL_V3_TPL);
-
-        Path tplProtoOut = temp.resolve("proto-tpl");
-        Path tplJavaOut = temp.resolve("java-tpl");
-        new org.pipelineframework.proto.PipelineProtoGenerator().generate(moduleDir, tplConfig, tplProtoOut);
-        new org.pipelineframework.proto.PipelineJavaDomainGenerator()
-            .generate(moduleDir, java.util.Optional.of(tplConfig), java.util.Optional.of(tplJavaOut));
-
-        assertEquals(originalIdlBytes, Files.readString(committedIdl));
-        assertEquals(
-            Files.readString(yamlProtoOut.resolve("pipeline-types.proto")),
-            Files.readString(tplProtoOut.resolve("pipeline-types.proto")),
-            "Generated pipeline-types.proto must be byte-identical after migrating pipeline.yaml -> pipeline.tpl");
-        assertEquals(
-            Files.readString(yamlJavaOut.resolve("com/example/invoice/domain/InvoiceBatch.java")),
-            Files.readString(tplJavaOut.resolve("com/example/invoice/domain/InvoiceBatch.java")),
-            "Generated Java domain record must be byte-identical after migrating pipeline.yaml -> pipeline.tpl");
-
-        Path combinedOut = temp.resolve("combined-proto");
-        PipelineContractGenerator.generate(moduleDir, null, combinedOut);
-        assertTrue(Files.isRegularFile(combinedOut.resolve("pipeline-types.proto")));
     }
 
     @Test
