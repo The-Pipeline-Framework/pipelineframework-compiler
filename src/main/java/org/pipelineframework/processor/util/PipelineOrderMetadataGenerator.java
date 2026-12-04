@@ -252,16 +252,12 @@ public class PipelineOrderMetadataGenerator {
         if (models == null || models.isEmpty()) {
             return List.of();
         }
-        String suffix = ctx.getTransportMode().clientStepSuffix();
         Set<String> ordered = new LinkedHashSet<>();
         for (PipelineStepModel model : models) {
             if (model.deploymentRole() != DeploymentRole.ORCHESTRATOR_CLIENT || model.sideEffect()) {
                 continue;
             }
-            String resolvedSuffix = specialClientSuffix(model, suffix);
-            String className = model.servicePackage() + ".pipeline." +
-                stripTrailingService(model.generatedName()) + resolvedSuffix;
-            ordered.add(className);
+            ordered.add(ClientStepClassNames.className(model, ctx.getTransportMode()));
         }
         return new ArrayList<>(ordered);
     }
@@ -339,7 +335,9 @@ public class PipelineOrderMetadataGenerator {
                     + stripTrailingService(model.generatedName()) + "DynamicOperationClientStep");
                 continue;
             }
-            if (model.enabledTargets().contains(GenerationTarget.LOCAL_CLIENT_STEP)) {
+            if (model.enabledTargets().contains(GenerationTarget.LOCAL_CLIENT_STEP)
+                || model.enabledTargets().contains(GenerationTarget.EXPRESSION_STEP)
+                || model.enabledTargets().contains(GenerationTarget.PARALLEL_JOIN_STEP)) {
                 generated.add(ClientStepClassNames.className(model, ctx.getTransportMode()));
                 continue;
             }

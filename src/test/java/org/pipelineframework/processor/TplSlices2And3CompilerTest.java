@@ -76,6 +76,8 @@ import org.pipelineframework.processor.renderer.GenerationContext;
 import org.pipelineframework.processor.renderer.InlineAwaitProjectorRenderer;
 import org.pipelineframework.processor.renderer.ParallelJoinStepRenderer;
 import org.pipelineframework.processor.renderer.PureExpressionStepRenderer;
+import org.pipelineframework.processor.util.ClientStepClassNames;
+import org.pipelineframework.processor.util.PipelineContractMetadataGenerator;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -90,51 +92,57 @@ class TplSlices2And3CompilerTest {
             module com.example.orders
             app "Orders" via local on compute
 
-            record OrderIn {
-              orderId: string,
-              total: decimal,
-              qty: int64,
+            record OrderIn
+              orderId: string
+              total: decimal
+              qty: int64
               note?: string
-            }
-            record OrderCalc {
-              orderId: string,
-              unitPrice: decimal,
+            record OrderCalc
+              orderId: string
+              unitPrice: decimal
               noteLabel: string
-            }
-            record PendingReview { orderId: string }
-            record ReviewAnswer { approved: bool, reviewer?: string }
-            record Approved { orderId: string, reviewer: string }
-            record Rejected { orderId: string, reason: string }
-            union ReviewDecision = approved(Approved) | rejected(Rejected)
+            record PendingReview
+              orderId: string
+            record ReviewAnswer
+              approved: bool
+              reviewer?: string
+            record Approved
+              orderId: string
+              reviewer: string
+            record Rejected
+              orderId: string
+              reason: string
+            union ReviewDecision
+              approved: Approved
+              rejected: Rejected
 
-            pipeline main: OrderIn -> ReviewDecision {
-              .guard(it.total > 0.00 && it.qty > 0, reject = {
-                code: "BAD_ORDER",
-                reason: concat("invalid order ", it.orderId)
-              }) as "Validate order"
-              .project -> OrderCalc {
-                orderId = it.orderId,
-                unitPrice = round(it.total / it.qty, 2, HALF_UP),
-                noteLabel = it.note ?? "none"
-              } as "Calculate unit price"
-              .map(RequestReviewService) -> ReviewDecision as "Review order"
-                .await(
-                  immediate = PendingReview,
+            pipeline of ReviewDecision: main
+              guard OrderIn (
+                when = input.total > 0.00 && input.qty > 0,
+                code = "BAD_ORDER",
+                reason = concat("invalid order ", input.orderId)
+              ) as "Validate order"
+              calculate OrderIn as "Calculate unit price": OrderCalc (
+                orderId = input.orderId,
+                unitPrice = round(input.total / input.qty, 2, HALF_UP),
+                noteLabel = input.note ?? "none"
+              )
+              request OrderCalc using RequestReviewService as "Review order"
+                await PendingReview (
                   timeout = 1h,
-                  via = interactionApi,
+                  transport = interactionApi,
                   correlation = interactionId,
-                  completion = ReviewAnswer |> (pending, answer) => when {
-                    answer.approved => approved {
+                  completion = ReviewAnswer using when (
+                    answer.approved: approved (
                       orderId = pending.orderId,
                       reviewer = answer.reviewer ?? "system"
-                    }
-                    otherwise => rejected {
+                    ),
+                    otherwise: rejected (
                       orderId = pending.orderId,
                       reason = "declined"
-                    }
-                  }
+                    )
+                  )
                 )
-            }
             """;
 
         Path tplPath = tempDir.resolve("pipeline.tpl");
@@ -173,6 +181,7 @@ class TplSlices2And3CompilerTest {
         new PureExpressionStepRenderer().render(guardModel, ctx);
         String guardJava = Files.readString(outDir.resolve("com/example/orders/pipeline/ValidateOrderExpressionStep.java"));
         assertTrue(guardJava.contains("NonRetryableException"), guardJava);
+        assertTrue(guardJava.contains("ArithmeticException"), guardJava);
         assertTrue(guardJava.contains("BAD_ORDER"), guardJava);
         assertTrue(guardJava.contains("shouldRetry"), guardJava);
 
@@ -220,21 +229,26 @@ class TplSlices2And3CompilerTest {
             module com.example.allset
             app "AllSet" via local on compute
 
-            record FeatureReq { repo: string, featureKey: string }
-            record SpecInfo { title: string }
-            record BranchInfo { branch: string }
-            record Brief { title: string, branch: string }
+            record FeatureReq
+              repo: string
+              featureKey: string
+            record SpecInfo
+              title: string
+            record BranchInfo
+              branch: string
+            record Brief
+              title: string
+              branch: string
 
-            pipeline main: FeatureReq -> Brief {
-              .par {
-                spec = .project -> SpecInfo { title = concat("Spec: ", it.featureKey) },
-                branch = .project -> BranchInfo { branch = concat("feat/", it.featureKey) }
-              } as "Fetch context"
-              .project -> Brief {
-                title = it.spec.title,
-                branch = it.branch.branch
-              } as "Assemble brief"
-            }
+            pipeline of Brief: main
+              parallel FeatureReq
+                spec of SpecInfo: project: SpecInfo (title = concat("Spec: ", input.featureKey))
+                branch of BranchInfo: project: BranchInfo (branch = concat("feat/", input.featureKey))
+              join FeatureContext as "Fetch context"
+              assemble FeatureContext as "Assemble brief": Brief (
+                title = input.spec.title,
+                branch = input.branch.branch
+              )
             """;
 
         Path tplPath = tempDir.resolve("par.tpl");
@@ -303,7 +317,7 @@ class TplSlices2And3CompilerTest {
             () -> ParallelJoinPlacementValidator.validate(List.of(parModel, nextModel), splitArmMapping, splitRes));
         assertTrue(splitEx.getMessage().contains("cannot split arm"), splitEx.getMessage());
 
-        // OB-8: Anonymous synthetic join crossing into another module must fail!
+        // OB-8: Synthetic join crossing into another module must fail!
         PipelineRuntimeMapping crossSegMapping = new PipelineRuntimeMapping(
             PipelineRuntimeMapping.Layout.MODULAR,
             PipelineRuntimeMapping.Validation.STRICT,
@@ -315,7 +329,7 @@ class TplSlices2And3CompilerTest {
             Map.of(parModel, "mod-a", nextModel, "mod-b"), Map.of(), Map.of(), List.of(), List.of(), Set.of("mod-a", "mod-b"));
         IllegalStateException crossEx = assertThrows(IllegalStateException.class,
             () -> ParallelJoinPlacementValidator.validate(List.of(parModel, nextModel), crossSegMapping, crossRes));
-        assertTrue(crossEx.getMessage().contains("Anonymous .par join record"), crossEx.getMessage());
+        assertTrue(crossEx.getMessage().contains("Synthetic parallel join record"), crossEx.getMessage());
 
         // Same-segment placement passes cleanly!
         PipelineRuntimeMapping sameSegMapping = new PipelineRuntimeMapping(
@@ -338,26 +352,33 @@ class TplSlices2And3CompilerTest {
 
             connector github = polyglot.connector@1
 
-            record OrderReq { orderId: string, amount: decimal }
-            record SpecOut { title: string }
-            record ScoreOut { score: int32 }
-            record Summary { orderId: string, title: string, score: int32 }
+            record OrderReq
+              orderId: string
+              amount: decimal
+            record SpecOut
+              title: string
+            record ScoreOut
+              score: int32
+            record Summary
+              orderId: string
+              title: string
+              score: int32
 
-            pipeline main: OrderReq -> Summary {
-              .guard(it.amount > 0.00, reject = {
-                code: "NON_POSITIVE",
-                reason: "amount must be positive"
-              }) as "Check positive"
-              .par {
-                spec = .query(github.readSpec@1) -> SpecOut,
-                score = .map(scoreOrder) -> ScoreOut as "Score order"
-              } as "Fetch in parallel"
-              .project -> Summary {
-                orderId = it.spec.title,
-                title = it.spec.title,
-                score = it.score.score
-              } as "Project summary"
-            }
+            pipeline of Summary: main
+              guard OrderReq (
+                when = input.amount > 0.00,
+                code = "NON_POSITIVE",
+                reason = "amount must be positive"
+              ) as "Check positive"
+              parallel OrderReq
+                spec of SpecOut: query using github.readSpec@1
+                score of ScoreOut: score using scoreOrder as "Score order"
+              join ParallelContext as "Fetch in parallel"
+              assemble ParallelContext as "Project summary": Summary (
+                orderId = input.spec.title,
+                title = input.spec.title,
+                score = input.score.score
+              )
             """;
 
         Path tplPath = tempDir.resolve("polyglot.tpl");
@@ -393,7 +414,7 @@ class TplSlices2And3CompilerTest {
             // Pure expression steps must NOT become foreign HTTP endpoints!
             assertFalse(hostFile.contains("check-positive"), "Guard step must run in-engine for " + target);
             assertFalse(hostFile.contains("project-summary"), "Project step must run in-engine for " + target);
-            // Foreign function & polyglot.connector query inside .par arms MUST be exposed on the foreign host!
+            // Foreign function & polyglot.connector query inside parallel arms MUST be exposed on the foreign host!
             assertTrue(hostFile.contains("/tpf/functions/score-order"), "Foreign arm function missing for " + target);
             assertTrue(hostFile.contains("/tpf/connector/query/readSpec"), "Polyglot connector query arm missing for " + target);
         }
@@ -405,35 +426,47 @@ class TplSlices2And3CompilerTest {
             module com.example.compiled
             app "CompiledSlices" via local on compute
 
-            record FeatureReq { repo: string, featureKey: string, score: decimal, note?: string }
-            record SpecInfo { title: string }
-            record BranchInfo { branch: string }
-            record Brief { title: string, branch: string, label: string }
-            record CallbackAnswer { approved: bool, reason?: string }
-            record FinalReceipt { title: string, status: string }
+            record FeatureReq
+              repo: string
+              featureKey: string
+              score: decimal
+              note?: string
+            record SpecInfo
+              title: string
+            record BranchInfo
+              branch: string
+            record Brief
+              title: string
+              branch: string
+              label: string
+            record CallbackAnswer
+              approved: bool
+              reason?: string
+            record FinalReceipt
+              title: string
+              status: string
 
-            pipeline main: FeatureReq -> Brief {
-              .guard(it.score > 0.00, reject = {
-                code: "BAD_SCORE",
-                reason: concat("invalid ", it.featureKey)
-              }) as "Validate request"
-              .par {
-                spec = .project -> SpecInfo { title = concat("Spec: ", it.featureKey) },
-                branch = .map(com.example.compiled.service.FetchBranchService) -> BranchInfo
-              } as "Fetch context"
-              .project -> Brief {
-                title = it.spec.title,
-                branch = it.branch.branch,
+            pipeline of Brief: main
+              guard FeatureReq (
+                when = input.score > 0.00,
+                code = "BAD_SCORE",
+                reason = concat("invalid ", input.featureKey)
+              ) as "Validate request"
+              parallel FeatureReq
+                spec of SpecInfo: project: SpecInfo (title = concat("Spec: ", input.featureKey))
+                branch of BranchInfo: fetch using com.example.compiled.service.FetchBranchService
+              join FeatureContext as "Fetch context"
+              assemble FeatureContext as "Assemble brief": Brief (
+                title = input.spec.title,
+                branch = input.branch.branch,
                 label = "ready"
-              } as "Assemble brief"
-            }
+              )
             """;
 
         Path tplPath = tempDir.resolve("compiled.tpl");
         Files.writeString(tplPath, tpl);
 
         PipelineTemplateConfig template = new PipelineTemplateConfigLoader().load(tplPath);
-        PipelineYamlConfig yaml = new PipelineYamlConfigLoader().load(tplPath);
         List<StepDefinition> stepDefs = new StepDefinitionParser().parseStepDefinitions(tplPath);
         assertEquals(3, stepDefs.size());
 
@@ -462,8 +495,8 @@ class TplSlices2And3CompilerTest {
         new ParallelJoinStepRenderer().render(parModel, renderCtx);
         new PureExpressionStepRenderer().render(projectModel, renderCtx);
 
-        // Also render a Command callback step with an inline completion projector to prove
-        // CommandClientStepRenderer writes the inline projector class alongside the command client step.
+        // CR #6: Set connectorOperationSelection on commandCallbackModel so javac compiles the production
+        // CommandDescriptor.nativeCommand(...) dispatch path alongside the inline projector!
         InlineAwaitProjectorContract callbackProjectorContract = InlineAwaitProjectorContract.of(
             "req",
             "ans",
@@ -522,6 +555,7 @@ class TplSlices2And3CompilerTest {
             .generatedName("DispatchApprovalService")
             .servicePackage("com.example.compiled")
             .serviceClassName(ClassName.get("org.pipelineframework.command", "CommandStepDescriptor"))
+            .connectorOperationSelection(Optional.of(opSelection))
             .deferredCompletionSelection(Optional.of(callbackCompletion))
             .inputMapping(TypeMapping.canonical(ClassName.get("com.example.compiled.domain", "FeatureReq"), "FeatureReq"))
             .outputMapping(TypeMapping.canonical(ClassName.get("com.example.compiled.domain", "SpecInfo"), "SpecInfo"))
@@ -536,10 +570,12 @@ class TplSlices2And3CompilerTest {
         Path callbackCmdFile = genDir.resolve("com/example/compiled/pipeline/DispatchApprovalCommandClientStep.java");
         Path callbackProjFile = genDir.resolve("com/example/compiled/pipeline/DispatchApprovalInlineAwaitProjector.java");
         assertTrue(Files.exists(callbackCmdFile), "CommandClientStep must be generated");
+        assertTrue(Files.readString(callbackCmdFile).contains("CommandDescriptor.nativeCommand("),
+            "CommandClientStep must exercise production nativeCommand dispatch path");
         assertTrue(Files.exists(callbackProjFile), "Inline projector for callback Command step must be generated");
 
         // Write real domain records, arm service bean, and compile-only API stubs (without depending on runtime)
-        // so javac compiles the guard, join, projection, callback client, AND inline projector together.
+        // so javac compiles the guard, join, projection, native callback client, AND inline projector together.
         Map<String, String> supportSources = new LinkedHashMap<>();
         supportSources.put("com/example/compiled/domain/FeatureReq.java",
             "package com.example.compiled.domain;\n"
@@ -597,6 +633,19 @@ class TplSlices2And3CompilerTest {
             "package org.pipelineframework.cache; public interface CacheReadBypass {}");
         supportSources.put("org/pipelineframework/command/CommandStep.java",
             "package org.pipelineframework.command; public interface CommandStep {}");
+        supportSources.put("org/pipelineframework/command/NativeCommandSelector.java",
+            "package org.pipelineframework.command;\n"
+                + "import java.util.Optional;\n"
+                + "import org.pipelineframework.connector.*;\n"
+                + "public class NativeCommandSelector {\n"
+                + "  public NativeCommandSelector(Optional<ConnectorBindingName> b, ConnectorOperationIdentity o, int v, CommandPolicy p) {}\n"
+                + "}\n");
+        supportSources.put("org/pipelineframework/command/CommandDescriptor.java",
+            "package org.pipelineframework.command;\n"
+                + "import java.util.Map;\n"
+                + "public class CommandDescriptor {\n"
+                + "  public static CommandDescriptor nativeCommand(String id, NativeCommandSelector sel, String inT, String outT, String gen, CommandDuplicatePolicy dup, Map<String, Object> cfg) { return new CommandDescriptor(); }\n"
+                + "}\n");
         supportSources.put("org/pipelineframework/command/CommandStepDescriptorFactory.java",
             "package org.pipelineframework.command; public class CommandStepDescriptorFactory { public Object descriptor(String s, Object t, String i, String o, String g) { return null; } }");
         supportSources.put("org/pipelineframework/command/CommandStepSupport.java",
@@ -673,25 +722,30 @@ class TplSlices2And3CompilerTest {
             module com.example.guardpar
             app "GuardPar" via local on compute
 
-            record Req { id: string }
-            record Left { a: string }
-            record Right { b: string }
-            record Out { a: string, b: string }
+            record Req
+              id: string
+            record Left
+              a: string
+            record Right
+              b: string
+            record Out
+              a: string
+              b: string
 
-            pipeline main: Req -> Out {
-              .par {
-                left = .project -> Left { a = it.id },
-                right = .project -> Right { b = it.id }
-              } as "Fetch both"
-              .guard(it.left.a != "", reject = {
-                code: "EMPTY",
-                reason: "empty left"
-              }) as "Verify join"
-              .project -> Out {
-                a = it.left.a,
-                b = it.right.b
-              } as "Assemble out"
-            }
+            pipeline of Out: main
+              parallel Req
+                left of Left: project: Left (a = input.id)
+                right of Right: project: Right (b = input.id)
+              join BothContext as "Fetch both"
+              guard BothContext (
+                when = input.left.a != "",
+                code = "EMPTY",
+                reason = "empty left"
+              ) as "Verify join"
+              assemble BothContext as "Assemble out": Out (
+                a = input.left.a,
+                b = input.right.b
+              )
             """;
 
         Path tplPath = tempDir.resolve("guardpar.tpl");
@@ -755,7 +809,7 @@ class TplSlices2And3CompilerTest {
 
         IllegalStateException ex = assertThrows(IllegalStateException.class,
             () -> ParallelJoinPlacementValidator.validate(List.of(parModel, guardModel, consumerModel), mapping, resolution));
-        assertTrue(ex.getMessage().contains("Anonymous .par join record"), ex.getMessage());
+        assertTrue(ex.getMessage().contains("Synthetic parallel join record"), ex.getMessage());
         assertTrue(ex.getMessage().contains("AssembleOut"), ex.getMessage());
 
         // Remote consumer after a local guard must also be rejected.
@@ -795,20 +849,24 @@ class TplSlices2And3CompilerTest {
         String validTpl = """
             module com.example.conflict
             app "ConflictTest" via local on compute
-            record Req { id: string }
-            record Left { a: string }
-            record Right { b: string }
-            record Out { a: string, b: string }
-            pipeline main: Req -> Out {
-              .par {
-                left = .project -> Left { a = it.id },
-                right = .project -> Right { b = it.id }
-              } as "Conflicting step"
-              .project -> Out {
-                a = it.left.a,
-                b = it.right.b
-              } as "Valid projection"
-            }
+            record Req
+              id: string
+            record Left
+              a: string
+            record Right
+              b: string
+            record Out
+              a: string
+              b: string
+            pipeline of Out: main
+              parallel Req
+                left of Left: project: Left (a = input.id)
+                right of Right: project: Right (b = input.id)
+              join LocalPair as "Conflicting step"
+              assemble LocalPair as "Valid projection": Out (
+                a = input.left.a,
+                b = input.right.b
+              )
             """;
         // Lower valid .tpl to canonical v3 YAML map, then inject an inlineExpression onto the parallel step
         // to trigger a genuine execution-form conflict (EXPRESSION + PARALLEL) during catalogue parsing.
@@ -843,43 +901,45 @@ class TplSlices2And3CompilerTest {
             module com.example.multidef
             app "MultiDef" via rest on compute
 
-            record Req { id: string }
-            record Left { a: string }
-            record Right { b: string }
-            record Out { a: string, b: string }
+            record Req
+              id: string
+            record Left
+              a: string
+            record Right
+              b: string
+            record Out
+              a: string
+              b: string
 
-            pipeline branchA: Req -> Out {
-              .par {
-                left = .project -> Left { a = it.id },
-                right = .project -> Right { b = concat("a-", it.id) }
-              } as "Fetch context"
-              .project -> Out {
-                a = it.left.a,
-                b = it.right.b
-              } as "Project result"
-            }
+            pipeline of Out: branchA
+              parallel Req
+                left of Left: project: Left (a = input.id)
+                right of Right: project: Right (b = concat("a-", input.id))
+              join LocalA as "Fetch context"
+              assemble LocalA as "Project result": Out (
+                a = input.left.a,
+                b = input.right.b
+              )
 
-            pipeline branchB: Req -> Out {
-              .par {
-                left = .project -> Left { a = it.id },
-                right = .project -> Right { b = concat("b-", it.id) }
-              } as "Fetch context"
-              .project -> Out {
-                a = it.left.a,
-                b = it.right.b
-              } as "Project result"
-            }
+            pipeline of Out: branchB
+              parallel Req
+                left of Left: project: Left (a = input.id)
+                right of Right: project: Right (b = concat("b-", input.id))
+              join LocalB as "Fetch context"
+              assemble LocalB as "Project result": Out (
+                a = input.left.a,
+                b = input.right.b
+              )
 
-            pipeline main: Req -> Out {
-              .par {
-                left = .project -> Left { a = it.id },
-                right = .project -> Right { b = concat("m-", it.id) }
-              } as "Fetch context"
-              .project -> Out {
-                a = it.left.a,
-                b = it.right.b
-              } as "Project result"
-            }
+            pipeline of Out: main
+              parallel Req
+                left of Left: project: Left (a = input.id)
+                right of Right: project: Right (b = concat("m-", input.id))
+              join LocalMain as "Fetch context"
+              assemble LocalMain as "Project result": Out (
+                a = input.left.a,
+                b = input.right.b
+              )
             """;
 
         Path tplPath = tempDir.resolve("multidef.tpl");
@@ -962,11 +1022,11 @@ class TplSlices2And3CompilerTest {
         String duplicateInSameDef = """
             module com.example.dupexpr
             app "DupExpr" via rest on compute
-            record Req { id: string }
-            pipeline main: Req -> Req {
-              .project -> Req { id = it.id } as "Normalize item"
-              .project -> Req { id = it.id } as "Normalize-item"
-            }
+            record Req
+              id: string
+            pipeline of Req: main
+              project Req as "Normalize item": Req (id = input.id)
+              project Req as "Normalize-item": Req (id = input.id)
             """;
         Path dupPath = tempDir.resolve("dupexpr.tpl");
         Files.writeString(dupPath, duplicateInSameDef);
@@ -989,21 +1049,25 @@ class TplSlices2And3CompilerTest {
             module com.example.nonstrict
             app "NonStrict" via local on compute
 
-            record Req { id: string }
-            record Left { a: string }
-            record Right { b: string }
-            record Out { a: string, b: string }
+            record Req
+              id: string
+            record Left
+              a: string
+            record Right
+              b: string
+            record Out
+              a: string
+              b: string
 
-            pipeline main: Req -> Out {
-              .par {
-                left = .project -> Left { a = it.id },
-                right = .project -> Right { b = it.id }
-              } as "Fetch both"
-              .project -> Out {
-                a = it.left.a,
-                b = it.right.b
-              } as "Assemble out"
-            }
+            pipeline of Out: main
+              parallel Req
+                left of Left: project: Left (a = input.id)
+                right of Right: project: Right (b = input.id)
+              join BothContext as "Fetch both"
+              assemble BothContext as "Assemble out": Out (
+                a = input.left.a,
+                b = input.right.b
+              )
             """;
         Path tplPath = tempDir.resolve("nonstrict.tpl");
         Files.writeString(tplPath, tpl);
@@ -1047,5 +1111,119 @@ class TplSlices2And3CompilerTest {
         IllegalStateException ex = assertThrows(IllegalStateException.class,
             () -> new PipelineRuntimeMappingPhase().execute(activeCtx));
         assertTrue(ex.getMessage().contains("cannot split arm"), ex.getMessage());
+    }
+
+    @Test
+    void compilerStack2CodeRabbitRegressions() throws Exception {
+        // CR #2: Unsupported explicit kind is rejected even when inlineExpression is present
+        String typoKindYaml = """
+            version: 2
+            appName: "TypoKind"
+            basePackage: "com.example.typo"
+            transport: "LOCAL"
+            steps:
+              - name: "Bad kind"
+                kind: "exprssion"
+                cardinality: "ONE_TO_ONE"
+                inputTypeName: "com.example.typo.In"
+                outputTypeName: "com.example.typo.Out"
+                inlineExpression:
+                  kind: "PROJECT"
+                  inputParam: "input"
+                  inputTypeName: "In"
+                  outputTypeName: "Out"
+                  body:
+                    node: "var"
+                    name: "input"
+            """;
+        Path typoPath = tempDir.resolve("typo-kind.yaml");
+        Files.writeString(typoPath, typoKindYaml);
+        List<String> typoErrors = new ArrayList<>();
+        List<StepDefinition> typoDefs = new StepDefinitionParser((k, msg) -> {
+            if (k == Diagnostic.Kind.ERROR) {
+                typoErrors.add(msg);
+            }
+        }).parseStepDefinitions(typoPath);
+        assertTrue(typoDefs.isEmpty(), "Typo kind step must be rejected");
+        assertTrue(typoErrors.stream().anyMatch(m -> m.contains("unsupported kind 'exprssion'")),
+            "Expected unsupported kind diagnostic, got: " + typoErrors);
+
+        // CR #3: Expression and parallel steps normalizing to same service name in REST must fail instead of silently dropping
+        String exprAndParCollision = """
+            module com.example.coll
+            app "Coll" via rest on compute
+            record Req
+              id: string
+            record Left
+              a: string
+            record Right
+              b: string
+            record Out
+              left: Left
+              right: Right
+            pipeline of Out: main
+              project Req as "Normalise item": Req (id = input.id)
+              parallel Req
+                left of Left: project: Left (a = input.id)
+                right of Right: project: Right (b = input.id)
+              join Out as "Normalise-item"
+            """;
+        Path collPath = tempDir.resolve("coll.tpl");
+        Files.writeString(collPath, exprAndParCollision);
+        PipelineTemplateConfig collTemplate = new PipelineTemplateConfigLoader().load(collPath);
+        ParsedPipelineDefinitionCatalog collCatalog = new StepDefinitionParser().parseDefinitionCatalog(collPath);
+        PipelineCompilationContext collCtx = new PipelineCompilationContext(null, null);
+        collCtx.setPipelineTemplateConfig(collTemplate);
+        collCtx.setStepDefinitions(collCatalog.rootSteps());
+        collCtx.setParsedPipelineDefinitionCatalog(collCatalog);
+        collCtx.setTransportMode(PipelineTransport.REST);
+        IllegalStateException collEx = assertThrows(IllegalStateException.class,
+            () -> new ModelExtractionPhase().execute(collCtx));
+        assertTrue(collEx.getMessage().contains("share generated service name"), collEx.getMessage());
+
+        // CR #4: ClientStepClassNames matches renderer normalization (strips both Service and Reactive)
+        PipelineStepModel reactiveExpr = new PipelineStepModel.Builder()
+            .serviceName("ProcessValidateReactiveService")
+            .generatedName("ProcessValidateReactiveService")
+            .servicePackage("com.example.reactive")
+            .serviceClassName(ClassName.get("com.example.reactive.pipeline", "ProcessValidateExpressionStep"))
+            .inputMapping(TypeMapping.canonical(ClassName.get("com.example.reactive.domain", "In"), "In"))
+            .outputMapping(TypeMapping.canonical(ClassName.get("com.example.reactive.domain", "Out"), "Out"))
+            .streamingShape(StreamingShape.UNARY_UNARY)
+            .enabledTargets(Set.of(GenerationTarget.EXPRESSION_STEP))
+            .executionMode(ExecutionMode.DEFAULT)
+            .deploymentRole(DeploymentRole.ORCHESTRATOR_CLIENT)
+            .build();
+        assertEquals(
+            PureExpressionStepRenderer.classNameFor(reactiveExpr).canonicalName(),
+            ClientStepClassNames.className(reactiveExpr, PipelineTransport.REST));
+
+        PipelineStepModel reactivePar = reactiveExpr.toBuilder()
+            .enabledTargets(Set.of(GenerationTarget.PARALLEL_JOIN_STEP))
+            .build();
+        assertEquals(
+            ParallelJoinStepRenderer.classNameFor(reactivePar).canonicalName(),
+            ClientStepClassNames.className(reactivePar, PipelineTransport.REST));
+
+        // CR #5: Local pipeline step sharing name with root step must NOT replace root inlineExpression in polyglot contract
+        String sharedNameTpl = """
+            module com.example.shared
+            app "SharedNames" via rest on compute
+            record In
+              id: string
+            record Out
+              id: string
+            pipeline of Out: helper
+              project In as "Transform": Out (id = concat("local-", input.id))
+            pipeline of Out: main
+              project In as "Transform": Out (id = concat("root-", input.id))
+            """;
+        Path sharedPath = tempDir.resolve("shared.tpl");
+        Files.writeString(sharedPath, sharedNameTpl);
+        PipelineTemplateConfig sharedTemplate = new PipelineTemplateConfigLoader().load(sharedPath);
+        PipelineYamlConfig sharedYaml = new PipelineYamlConfigLoader().load(sharedPath);
+        String contractJson = new PipelineContractMetadataGenerator(null).renderPolyglotContract(sharedTemplate, sharedYaml);
+        assertTrue(contractJson.contains("\"root-\""), "Root contract must keep root inlineExpression: " + contractJson);
+        assertFalse(contractJson.contains("\"local-\""), "Local pipeline step must not overwrite root inlineExpression: " + contractJson);
     }
 }

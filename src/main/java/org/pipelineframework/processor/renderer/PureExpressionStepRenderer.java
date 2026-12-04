@@ -100,7 +100,7 @@ public class PureExpressionStepRenderer {
             .addModifiers(Modifier.PUBLIC)
             .returns(boolean.class)
             .addParameter(Throwable.class, "failure")
-            .beginControlFlow("if (failure instanceof $T)", NON_RETRYABLE)
+            .beginControlFlow("if (failure instanceof $T || failure instanceof $T)", NON_RETRYABLE, ArithmeticException.class)
             .addStatement("return false")
             .endControlFlow()
             .addStatement("return super.shouldRetry(failure)")

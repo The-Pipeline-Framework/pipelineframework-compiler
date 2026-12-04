@@ -25,14 +25,14 @@ import org.pipelineframework.config.parallel.ParallelForkJoinContract;
 import org.pipelineframework.processor.ir.PipelineStepModel;
 
 /**
- * Enforces ADR-0098 OB-8 placement invariants for structured {@code .par} fork-join steps:
+ * Enforces ADR-0098 OB-8 placement invariants for structured {@code parallel}/{@code join} steps:
  *
  * <ol>
- *   <li>All arms of a {@code .par} step must execute inside the same single-engine module/segment
- *       as the enclosing {@code .par} step (no splitting arms across remote coordinator hops).</li>
- *   <li>A compiler-synthesized anonymous join record ({@code syntheticJoin == true}) must never
- *       cross a remote module/segment boundary; cross-segment joins require an explicit named
- *       {@code -> TargetRecord}.</li>
+ *   <li>All arms of a {@code parallel} step must execute inside the same single-engine module/segment
+ *       as the enclosing {@code parallel} step (no splitting arms across remote coordinator hops).</li>
+ *   <li>A compiler-synthesized local join record ({@code syntheticJoin == true}) must never
+ *       cross a remote module/segment boundary; cross-segment joins require an explicit declared
+ *       {@code record} named by {@code join <TargetRecord>}.</li>
  * </ol>
  */
 public final class ParallelJoinPlacementValidator {
@@ -80,7 +80,7 @@ public final class ParallelJoinPlacementValidator {
                             "Parallel fork-join step '" + contract.stepName()
                                 + "' cannot split arm '" + arm.armName() + "' (step '" + armStepName
                                 + "') across remote modules/segments ('" + parentModule + "' vs '" + armModule
-                                + "'); all .par arms must execute within a single engine segment");
+                                + "'); all parallel arms must execute within a single engine segment");
                     }
                 }
             }
@@ -98,12 +98,12 @@ public final class ParallelJoinPlacementValidator {
                     if (candidate.remoteExecution() != null
                         || (parentModule != null && candidateModule != null && !parentModule.equals(candidateModule))) {
                         throw new IllegalStateException(
-                            "Anonymous .par join record '" + contract.joinTypeName()
+                            "Synthetic parallel join record '" + contract.joinTypeName()
                                 + "' from step '" + contract.stepName()
                                 + "' cannot cross a remote module/segment boundary into step '"
                                 + candidate.serviceName() + "' ('" + parentModule
                                 + "' -> '" + candidateModule
-                                + "'); declare an explicit '-> TargetRecord' on .par or project it locally first");
+                                + "'); declare an explicit 'record' for 'join <TargetRecord>' or project it locally first");
                     }
                 }
             }

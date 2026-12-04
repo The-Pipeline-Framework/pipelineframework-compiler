@@ -12,6 +12,16 @@ public final class ClientStepClassNames {
 
     public static String className(PipelineStepModel model, PipelineTransport transportMode) {
         PipelineTransport effective = transportMode == null ? PipelineTransport.GRPC : transportMode;
+        if (model.enabledTargets().contains(GenerationTarget.EXPRESSION_STEP)) {
+            return model.servicePackage() + ".pipeline."
+                + ResourceNameUtils.normalizeBaseName(model.generatedName())
+                + "ExpressionStep";
+        }
+        if (model.enabledTargets().contains(GenerationTarget.PARALLEL_JOIN_STEP)) {
+            return model.servicePackage() + ".pipeline."
+                + ResourceNameUtils.normalizeBaseName(model.generatedName())
+                + "ParallelJoinStep";
+        }
         return model.servicePackage() + ".pipeline."
             + stripTrailingService(model.generatedName())
             + suffix(model, effective.clientStepSuffix());

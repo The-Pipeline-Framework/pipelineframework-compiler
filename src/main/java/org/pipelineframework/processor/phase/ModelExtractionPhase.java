@@ -157,7 +157,8 @@ public class ModelExtractionPhase implements PipelineCompilationPhase {
         }
 
         List<PipelineStepModel> stepModels = new ArrayList<>();
-        Map<String, String> localServiceOwners = new LinkedHashMap<>();
+        record BindingOwner(String stepName, boolean syntheticStep) {}
+        Map<String, BindingOwner> authoredBindingOwners = new LinkedHashMap<>();
         Map<String, String> syntheticClassOwners = new LinkedHashMap<>();
         PipelineStepIRExtractor irExtractor = new PipelineStepIRExtractor(ctx.getProcessingEnv());
 
@@ -175,14 +176,20 @@ public class ModelExtractionPhase implements PipelineCompilationPhase {
                         + syntheticClassName + "'. Use distinct step names.");
                 }
             }
-            if ((ctx.isTransportModeLocal()
-                    || org.pipelineframework.processor.mapping.PipelinePlacementResolver.isModuleColocated(ctx))
-                    && stepModel.connectorOperationSelection().isEmpty()
+            if (stepModel.connectorOperationSelection().isEmpty()
                     && stepModel.dynamicOperationSelection().isEmpty()) {
-                String previous = localServiceOwners.putIfAbsent(stepModel.artifactBindingName(), stepDef.name());
-                if (previous != null && !previous.equals(stepDef.name())) {
-                    throw new IllegalStateException("Authored steps '" + previous + "' and '" + stepDef.name()
-                        + "' in LOCAL definition '" + definition.logicalId() + "' share generated service name '"
+                boolean isLocalOrColocated = ctx.isTransportModeLocal()
+                    || org.pipelineframework.processor.mapping.PipelinePlacementResolver.isModuleColocated(ctx);
+                boolean isSyntheticStep = stepModel.inlineExpression().isPresent()
+                    || stepModel.parallelContract().isPresent();
+                String bindingKey = stepModel.artifactBindingName() + "::" + stepModel.deploymentRole();
+                BindingOwner previous = authoredBindingOwners.putIfAbsent(
+                    bindingKey, new BindingOwner(stepDef.name(), isSyntheticStep));
+                if (previous != null && !previous.stepName().equals(stepDef.name())
+                        && (isLocalOrColocated || isSyntheticStep || previous.syntheticStep())) {
+                    String scopeLabel = isLocalOrColocated ? "LOCAL definition '" : "definition '";
+                    throw new IllegalStateException("Authored steps '" + previous.stepName() + "' and '" + stepDef.name()
+                        + "' in " + scopeLabel + definition.logicalId() + "' share generated service name '"
                         + stepModel.serviceName() + "'. Use distinct step names.");
                 }
             }

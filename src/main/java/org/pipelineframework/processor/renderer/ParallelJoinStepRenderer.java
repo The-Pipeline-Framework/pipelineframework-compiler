@@ -96,9 +96,9 @@ public class ParallelJoinStepRenderer {
             MethodSpec.Builder armMethod = MethodSpec.methodBuilder(armMethodName)
                 .addModifiers(Modifier.PRIVATE)
                 .returns(ParameterizedTypeName.get(RuntimeSymbols.UNI, armOutputClass))
-                .addParameter(inputType, "input");
+                .addParameter(inputType, "__armInput");
 
-            armMethod.addStatement("$T<$T> flow0 = $T.createFrom().item(input)",
+            armMethod.addStatement("$T<$T> flow0 = $T.createFrom().item(__armInput)",
                 RuntimeSymbols.UNI, inputType, RuntimeSymbols.UNI);
             for (int stepIdx = 0; stepIdx < arm.steps().size(); stepIdx++) {
                 Map<String, Object> armStep = arm.steps().get(stepIdx);

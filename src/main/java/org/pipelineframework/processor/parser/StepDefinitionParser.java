@@ -1395,10 +1395,10 @@ public class StepDefinitionParser {
             return Optional.empty();
         }
         if (!isBlank(rawKind)
-            && !commandStep
-            && !queryStep
-            && !expressionStep
-            && !parallelStep
+            && !"command".equalsIgnoreCase(rawKind)
+            && !"query".equalsIgnoreCase(rawKind)
+            && !"expression".equalsIgnoreCase(rawKind)
+            && !"parallel".equalsIgnoreCase(rawKind)
             && !"internal".equalsIgnoreCase(rawKind)
             && !"delegated".equalsIgnoreCase(rawKind)
             && !"delegate".equalsIgnoreCase(rawKind)

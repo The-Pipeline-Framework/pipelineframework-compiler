@@ -156,42 +156,57 @@ class TplCompilerIntegrationTest {
         module com.example.invoice
         app "InvoiceEngine" via local on compute
 
-        wrap CurrencyCode = string where allowedValues = ["USD", "EUR"]
+        wrap CurrencyCode = string (allowedValues = ["USD", "EUR"])
         alias MoneyAmount = decimal
 
-        record ApprovedTag(code: string)
-        record RejectedTag(reason: string)
-        union DecisionOutcome = approved(ApprovedTag) | rejected(RejectedTag)
+        record ApprovedTag
+          code: string
+        record RejectedTag
+          reason: string
+        union DecisionOutcome
+          approved: ApprovedTag
+          rejected: RejectedTag
 
-        record InvoiceBatch(
-          batchSeq: int64,
-          grossAmount: decimal,
-          currency: CurrencyCode,
-          memo?: string,
-          overrideNote: string?,
-          tags: list<string>,
-          feeAmount: MoneyAmount,
-          decision: DecisionOutcome
-        )
-        record InvoiceLine(lineSeq: int64, amount: decimal)
-        record EnrichedLine(lineSeq: int64, amount: decimal, rateSource: string)
-        record BatchSummary(totalSeq: int64, totalAmount: decimal, lineCount: int32)
-        record PaymentReceipt(receiptId: string, settledAmount: decimal)
+        record InvoiceBatch
+          batchSeq:     int64
+          grossAmount:  decimal
+          currency:     CurrencyCode
+          memo?:        string
+          overrideNote: string?
+          tags:         list<string>
+          feeAmount:    MoneyAmount
+          decision:     DecisionOutcome
+        record InvoiceLine
+          lineSeq: int64
+          amount:  decimal
+        record EnrichedLine
+          lineSeq:    int64
+          amount:     decimal
+          rateSource: string
+        record BatchSummary
+          totalSeq:    int64
+          totalAmount: decimal
+          lineCount:   int32
+        record PaymentReceipt
+          receiptId:     string
+          settledAmount: decimal
 
         connector fx-api = http.client@1
-        connector ledger-host = polyglot.connector@1 {
-          receiptReferenceKind = "ledger.tx"
+        connector ledger-host = polyglot.connector@1 (
+          receiptReferenceKind    = "ledger.tx",
           reconciliationSupported = true
-        }
+        )
 
-        pipeline main: InvoiceBatch -> PaymentReceipt {
-          .map(validateBatch) -> InvoiceBatch
-          .flatMap(splitLines) -> InvoiceLine
-          .query(ledger-host.ledger.rate@1) -> EnrichedLine as "Lookup Rate"
-          .query(fx-api.http.get@1) -> EnrichedLine as "Fetch Tax"
-          .reduce(sumLines) -> BatchSummary
-          .command(ledger-host.ledger.settle@1) -> PaymentReceipt as "Post Settlement"
-        }
+        pipeline of PaymentReceipt: main
+          validate InvoiceBatch using validateBatch
+          split InvoiceBatch using splitLines
+          query InvoiceLine* using ledger-host.ledger.rate@1
+            as "Lookup Rate"
+          query EnrichedLine* using fx-api.http.get@1
+            as "Fetch Tax"
+          sum EnrichedLine* using sumLines
+          command BatchSummary using ledger-host.ledger.settle@1
+            as "Post Settlement"
         """;
 
     @Test
@@ -260,14 +275,12 @@ class TplCompilerIntegrationTest {
         new org.pipelineframework.proto.PipelineJavaDomainGenerator()
             .generate(moduleDir, java.util.Optional.of(yamlConfig), java.util.Optional.of(yamlJavaOut));
 
-        // Migrate: remove pipeline.yaml and drop in pipeline.tpl keeping the exact same pipeline.idl.json!
         Files.delete(yamlConfig);
         Path tplConfig = configDir.resolve("pipeline.tpl");
         Files.writeString(tplConfig, FULL_V3_TPL);
 
         Path tplProtoOut = temp.resolve("proto-tpl");
         Path tplJavaOut = temp.resolve("java-tpl");
-        // Must succeed WITHOUT bootstrap using the committed pipeline.idl.json!
         new org.pipelineframework.proto.PipelineProtoGenerator().generate(moduleDir, tplConfig, tplProtoOut);
         new org.pipelineframework.proto.PipelineJavaDomainGenerator()
             .generate(moduleDir, java.util.Optional.of(tplConfig), java.util.Optional.of(tplJavaOut));
@@ -282,7 +295,6 @@ class TplCompilerIntegrationTest {
             Files.readString(tplJavaOut.resolve("com/example/invoice/domain/InvoiceBatch.java")),
             "Generated Java domain record must be byte-identical after migrating pipeline.yaml -> pipeline.tpl");
 
-        // PipelineContractGenerator auto-locates pipeline.tpl via PipelineYamlConfigLocator!
         Path combinedOut = temp.resolve("combined-proto");
         PipelineContractGenerator.generate(moduleDir, null, combinedOut);
         assertTrue(Files.isRegularFile(combinedOut.resolve("pipeline-types.proto")));
@@ -295,12 +307,14 @@ class TplCompilerIntegrationTest {
         Files.createDirectories(metaInf);
 
         String blockTpl = """
-            record RawText(content: string)
-            record CleanText(normalized: string)
+            record RawText
+              content: string
+            record CleanText
+              normalized: string
 
-            pipeline normalize-text: RawText -> CleanText {
-              .map(com.example.blocks.NormalizeTextService) -> CleanText as "Normalize Text"
-            }
+            pipeline of CleanText: normalize-text
+              normalize RawText using com.example.blocks.NormalizeTextService
+                as "Normalize Text"
             """;
         Files.writeString(metaInf.resolve("normalize.tpl"), blockTpl);
         Files.writeString(metaInf.resolve("blocks.json"), """
@@ -329,12 +343,14 @@ class TplCompilerIntegrationTest {
 
             use block com.example.blocks/normalize-text as norm
 
-            record FinalDoc(summary: string)
+            record FinalDoc
+              summary: string
 
-            pipeline main: RawText -> FinalDoc {
-              .call(norm) -> CleanText as "Run Normalize Block"
-              .map(com.example.app.SummarizeService) -> FinalDoc as "Summarize"
-            }
+            pipeline of FinalDoc: main
+              pipeline RawText using norm
+                as "Run Normalize Block"
+              summarize CleanText using com.example.app.SummarizeService
+                as "Summarize"
             """);
 
         BlockDefinitionImporter importer = new BlockDefinitionImporter(
