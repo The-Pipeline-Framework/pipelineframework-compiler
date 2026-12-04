@@ -989,7 +989,7 @@ public final class BlockDefinitionImporter {
     private static Map<String, Object> document(URL resource) throws IOException {
         Object root;
         try (var stream = resource.openStream()) {
-            root = new PipelineYamlDocumentLoader().load(stream);
+            root = new PipelineYamlDocumentLoader().load(stream, resource.getPath());
         }
         if (!(root instanceof Map<?, ?> map)) {
             throw new IllegalStateException("Block definition root must be a map: " + resource);
