@@ -189,6 +189,159 @@ class StatelessPersistenceEntityValidatorTest {
     }
 
     @Test
+    void honoursExcludeSuperclassListenersWhileStillCheckingOwnListenersAndSuperclassFields() throws Exception {
+        List<String> excludedCleanErrors = runValidatorOnSources(
+            "ChildExcludingSuperListeners",
+            Map.of(
+                "BaseListened",
+                """
+                package com.example.entity;
+                import jakarta.persistence.EntityListeners;
+                @EntityListeners(Object.class)
+                public class BaseListened {
+                    protected String id;
+                }
+                """,
+                "ChildExcludingSuperListeners",
+                """
+                package com.example.entity;
+                import jakarta.persistence.Entity;
+                import jakarta.persistence.ExcludeSuperclassListeners;
+                @Entity
+                @ExcludeSuperclassListeners
+                public class ChildExcludingSuperListeners extends BaseListened {
+                    private String payload;
+                }
+                """),
+            null,
+            null);
+        assertTrue(excludedCleanErrors.isEmpty(),
+            () -> "@ExcludeSuperclassListeners should suppress superclass @EntityListeners error, got: " + excludedCleanErrors);
+
+        List<String> ownListenerAndSuperFieldErrors = runValidatorOnSources(
+            "ChildWithOwnListener",
+            Map.of(
+                "BaseListenedWithCollection",
+                """
+                package com.example.entity;
+                import java.util.List;
+                import jakarta.persistence.EntityListeners;
+                import jakarta.persistence.OneToMany;
+                @EntityListeners(Object.class)
+                public class BaseListenedWithCollection {
+                    @OneToMany
+                    protected List<String> items;
+                }
+                """,
+                "ChildWithOwnListener",
+                """
+                package com.example.entity;
+                import jakarta.persistence.Entity;
+                import jakarta.persistence.EntityListeners;
+                import jakarta.persistence.ExcludeSuperclassListeners;
+                @Entity
+                @ExcludeSuperclassListeners
+                @EntityListeners(Object.class)
+                public class ChildWithOwnListener extends BaseListenedWithCollection {
+                }
+                """),
+            null,
+            null);
+        assertTrue(ownListenerAndSuperFieldErrors.stream().anyMatch(e -> e.contains("@EntityListeners") && e.contains("ChildWithOwnListener")));
+        assertTrue(ownListenerAndSuperFieldErrors.stream().anyMatch(e -> e.contains("@OneToMany") && e.contains("items")));
+        assertFalse(ownListenerAndSuperFieldErrors.stream().anyMatch(e -> e.contains("BaseListenedWithCollection")),
+            () -> "Superclass @EntityListeners must stay excluded, got: " + ownListenerAndSuperFieldErrors);
+    }
+
+    @Test
+    void validatesEmbeddedAttributesRecursivelyWithCycleProtectionAndAcceptsScalarEmbeddables() throws Exception {
+        List<String> nestedCollectionErrors = runValidatorOnSources(
+            "PaymentWithEmbeddedCollection",
+            Map.of(
+                "DetailsWithCollection",
+                """
+                package com.example.entity;
+                import java.util.List;
+                import jakarta.persistence.ElementCollection;
+                import jakarta.persistence.Embeddable;
+                @Embeddable
+                public class DetailsWithCollection {
+                    @ElementCollection
+                    private List<String> references;
+                }
+                """,
+                "PaymentWithEmbeddedCollection",
+                """
+                package com.example.entity;
+                import jakarta.persistence.Embedded;
+                import jakarta.persistence.Entity;
+                @Entity
+                public class PaymentWithEmbeddedCollection {
+                    @Embedded
+                    private DetailsWithCollection details;
+                }
+                """),
+            null,
+            null);
+        assertTrue(nestedCollectionErrors.stream().anyMatch(
+            e -> e.contains("@ElementCollection") && e.contains("details.references")),
+            () -> "Expected nested @ElementCollection inside @Embedded to fail, got: " + nestedCollectionErrors);
+
+        List<String> scalarAndCyclicErrors = runValidatorOnSources(
+            "PaymentWithScalarEmbeddable",
+            Map.of(
+                "ScalarDetails",
+                """
+                package com.example.entity;
+                import jakarta.persistence.Embeddable;
+                @Embeddable
+                public class ScalarDetails {
+                    private String currency;
+                    private ScalarDetails cyclicSelf;
+                }
+                """,
+                "PaymentWithScalarEmbeddable",
+                """
+                package com.example.entity;
+                import jakarta.persistence.Embedded;
+                import jakarta.persistence.Entity;
+                @Entity
+                public class PaymentWithScalarEmbeddable {
+                    @Embedded
+                    private ScalarDetails details;
+                }
+                """),
+            null,
+            null);
+        assertTrue(scalarAndCyclicErrors.isEmpty(),
+            () -> "Scalar embeddable with cycle protection should pass cleanly, got: " + scalarAndCyclicErrors);
+    }
+
+    @Test
+    void instructsAspectProviderOverrideWhenAspectExplicitlySelectsStateless() throws Exception {
+        List<String> errors = runValidatorOnSources(
+            "AspectExplicitOrder",
+            Map.of(
+                "AspectExplicitOrder",
+                """
+                package com.example.entity;
+                import java.util.List;
+                import jakarta.persistence.Entity;
+                import jakarta.persistence.OneToMany;
+                @Entity
+                public class AspectExplicitOrder {
+                    @OneToMany
+                    private List<String> lines;
+                }
+                """),
+            "org.pipelineframework.plugin.persistence.provider.ReactivePanachePersistenceProvider",
+            StatelessPersistenceEntityValidator.STATELESS_PROVIDER_FQCN);
+        assertTrue(errors.stream().anyMatch(
+            e -> e.contains("@OneToMany") && e.contains("aspect's providerClass")),
+            () -> "Explicit aspect providerClass must mention changing aspect's providerClass, got: " + errors);
+    }
+
+    @Test
     void ignoresUnobservedV3PersistenceRepresentationUnderGlobalStatelessProvider() throws Exception {
         Path jpaDir = tempDir.resolve("jakarta/persistence");
         Path entityDir = tempDir.resolve("com/example/entity");
@@ -320,13 +473,31 @@ class StatelessPersistenceEntityValidatorTest {
         String entitySource,
         String providerClassOption
     ) throws Exception {
-        Path jpaDir = tempDir.resolve("jakarta/persistence");
-        Path entityDir = tempDir.resolve("com/example/entity");
+        return runValidatorOnSources(entitySimpleName, Map.of(entitySimpleName, entitySource), providerClassOption, null);
+    }
+
+    private List<String> runValidatorOnSources(
+        String rootEntitySimpleName,
+        Map<String, String> entitySources,
+        String providerClassOption,
+        String aspectProviderClass
+    ) throws Exception {
+        Path caseDir = Files.createTempDirectory(tempDir, "case-" + rootEntitySimpleName + "-");
+        Path jpaDir = caseDir.resolve("jakarta/persistence");
+        Path entityDir = caseDir.resolve("com/example/entity");
         Files.createDirectories(jpaDir);
         Files.createDirectories(entityDir);
 
         Files.writeString(jpaDir.resolve("Entity.java"),
             "package jakarta.persistence; public @interface Entity {}");
+        Files.writeString(jpaDir.resolve("Embeddable.java"),
+            "package jakarta.persistence; public @interface Embeddable {}");
+        Files.writeString(jpaDir.resolve("Embedded.java"),
+            "package jakarta.persistence; public @interface Embedded {}");
+        Files.writeString(jpaDir.resolve("EmbeddedId.java"),
+            "package jakarta.persistence; public @interface EmbeddedId {}");
+        Files.writeString(jpaDir.resolve("Transient.java"),
+            "package jakarta.persistence; public @interface Transient {}");
         Files.writeString(jpaDir.resolve("CascadeType.java"),
             "package jakarta.persistence; public enum CascadeType { ALL, PERSIST, MERGE, REMOVE, REFRESH, DETACH }");
         Files.writeString(jpaDir.resolve("FetchType.java"),
@@ -343,6 +514,8 @@ class StatelessPersistenceEntityValidatorTest {
             "package jakarta.persistence; public @interface OneToOne { CascadeType[] cascade() default {}; FetchType fetch() default FetchType.EAGER; }");
         Files.writeString(jpaDir.resolve("EntityListeners.java"),
             "package jakarta.persistence; public @interface EntityListeners { Class<?>[] value(); }");
+        Files.writeString(jpaDir.resolve("ExcludeSuperclassListeners.java"),
+            "package jakarta.persistence; public @interface ExcludeSuperclassListeners {}");
         Files.writeString(jpaDir.resolve("PrePersist.java"),
             "package jakarta.persistence; public @interface PrePersist {}");
         Files.writeString(jpaDir.resolve("PreUpdate.java"),
@@ -351,16 +524,19 @@ class StatelessPersistenceEntityValidatorTest {
             "package jakarta.persistence; public @interface PostPersist {}");
         Files.writeString(jpaDir.resolve("PostUpdate.java"),
             "package jakarta.persistence; public @interface PostUpdate {}");
-        Files.writeString(entityDir.resolve(entitySimpleName + ".java"), entitySource);
+        for (Map.Entry<String, String> entry : entitySources.entrySet()) {
+            Files.writeString(entityDir.resolve(entry.getKey() + ".java"), entry.getValue());
+        }
 
         List<String> capturedErrors = new ArrayList<>();
-        CaptureProcessor processor = new CaptureProcessor(entitySimpleName, providerClassOption, capturedErrors);
+        CaptureProcessor processor = new CaptureProcessor(
+            rootEntitySimpleName, providerClassOption, aspectProviderClass, capturedErrors);
 
         var compiler = ToolProvider.getSystemJavaCompiler();
         var diagnostics = new DiagnosticCollector<JavaFileObject>();
-        Path outDir = Files.createDirectories(tempDir.resolve("out-" + entitySimpleName));
+        Path outDir = Files.createDirectories(caseDir.resolve("out"));
         try (var manager = compiler.getStandardFileManager(diagnostics, null, null);
-             var walk = Files.walk(tempDir)) {
+             var walk = Files.walk(caseDir)) {
             List<Path> sources = walk.filter(p -> p.toString().endsWith(".java")).toList();
             var task = compiler.getTask(null, manager, diagnostics,
                 List.of("-d", outDir.toString()), null, manager.getJavaFileObjectsFromPaths(sources));
@@ -375,12 +551,19 @@ class StatelessPersistenceEntityValidatorTest {
     private static final class CaptureProcessor extends AbstractProcessor {
         private final String entitySimpleName;
         private final String providerClassOption;
+        private final String aspectProviderClass;
         private final List<String> errors;
         private boolean ran;
 
-        private CaptureProcessor(String entitySimpleName, String providerClassOption, List<String> errors) {
+        private CaptureProcessor(
+            String entitySimpleName,
+            String providerClassOption,
+            String aspectProviderClass,
+            List<String> errors
+        ) {
             this.entitySimpleName = entitySimpleName;
             this.providerClassOption = providerClassOption;
+            this.aspectProviderClass = aspectProviderClass;
             this.errors = errors;
         }
 
@@ -404,12 +587,17 @@ class StatelessPersistenceEntityValidatorTest {
                     ? Map.of()
                     : Map.of("persistence.provider.class", providerClassOption)));
 
+            Map<String, Object> aspectConfig = aspectProviderClass == null
+                ? Map.of("pluginImplementationClass", "org.pipelineframework.plugin.persistence.PersistenceService")
+                : Map.of(
+                    "pluginImplementationClass", "org.pipelineframework.plugin.persistence.PersistenceService",
+                    "providerClass", aspectProviderClass);
             PipelineAspectModel persistenceAspect = new PipelineAspectModel(
                 "persistence",
                 AspectScope.GLOBAL,
                 AspectPosition.AFTER_STEP,
                 0,
-                Map.of("pluginImplementationClass", "org.pipelineframework.plugin.persistence.PersistenceService"));
+                aspectConfig);
             when(ctx.getAspectModels()).thenReturn(List.of(persistenceAspect));
 
             ClassName entityType = ClassName.get("com.example.entity", entitySimpleName);

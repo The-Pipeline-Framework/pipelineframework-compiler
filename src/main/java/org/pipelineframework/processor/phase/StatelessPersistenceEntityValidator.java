@@ -1,5 +1,6 @@
 package org.pipelineframework.processor.phase;
 
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -10,6 +11,7 @@ import javax.lang.model.element.AnnotationValue;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.ExecutableElement;
+import javax.lang.model.element.Modifier;
 import javax.lang.model.element.TypeElement;
 import javax.lang.model.element.VariableElement;
 import javax.lang.model.type.DeclaredType;
@@ -41,7 +43,13 @@ final class StatelessPersistenceEntityValidator {
         "org.pipelineframework.plugin.persistence.PersistenceService";
 
     private static final String JPA_ENTITY = "jakarta.persistence.Entity";
+    private static final String JPA_EMBEDDABLE = "jakarta.persistence.Embeddable";
+    private static final String JPA_EMBEDDED = "jakarta.persistence.Embedded";
+    private static final String JPA_EMBEDDED_ID = "jakarta.persistence.EmbeddedId";
+    private static final String JPA_TRANSIENT = "jakarta.persistence.Transient";
     private static final String JPA_ENTITY_LISTENERS = "jakarta.persistence.EntityListeners";
+    private static final String JPA_EXCLUDE_SUPERCLASS_LISTENERS =
+        "jakarta.persistence.ExcludeSuperclassListeners";
     private static final Set<String> UNSUPPORTED_COLLECTION_ASSOCIATIONS = Set.of(
         "jakarta.persistence.OneToMany",
         "jakarta.persistence.ManyToMany",
@@ -52,6 +60,13 @@ final class StatelessPersistenceEntityValidator {
     private static final Set<String> UNSUPPORTED_POST_CALLBACKS = Set.of(
         "jakarta.persistence.PostPersist",
         "jakarta.persistence.PostUpdate");
+
+    private static final String GLOBAL_OPT_IN_GUIDANCE =
+        "opt in to managed JPA with -Apersistence.provider.class=org.pipelineframework.plugin.persistence.provider.ReactivePanachePersistenceProvider "
+            + "(and align runtime persistence.provider.class).";
+    private static final String ASPECT_OVERRIDE_GUIDANCE =
+        "change the persistence aspect's providerClass to org.pipelineframework.plugin.persistence.provider.ReactivePanachePersistenceProvider "
+            + "(and align runtime persistence.provider.class).";
 
     void validate(PipelineCompilationContext ctx) {
         if (ctx == null || ctx.getProcessingEnv() == null) {
@@ -66,18 +81,21 @@ final class StatelessPersistenceEntityValidator {
             : ctx.getCompilerOptions().asMap().get("persistence.provider.class");
 
         Elements elements = ctx.getProcessingEnv().getElementUtils();
-        Set<String> candidateEntityTypes = resolveCandidateEntityTypes(
+        Map<String, Boolean> candidateEntityTypes = resolveCandidateEntityTypes(
             ctx, persistenceAspects, globalProvider);
         if (candidateEntityTypes.isEmpty()) {
             return;
         }
 
-        for (String entityClassName : candidateEntityTypes) {
-            TypeElement entityType = elements.getTypeElement(entityClassName);
+        for (Map.Entry<String, Boolean> entry : candidateEntityTypes.entrySet()) {
+            TypeElement entityType = elements.getTypeElement(entry.getKey());
             if (entityType == null || !hasAnnotation(entityType, JPA_ENTITY)) {
                 continue;
             }
-            validateEntityHierarchy(ctx, entityType);
+            String recoveryGuidance = entry.getValue()
+                ? ASPECT_OVERRIDE_GUIDANCE
+                : GLOBAL_OPT_IN_GUIDANCE;
+            validateEntityHierarchy(ctx, entityType, recoveryGuidance);
         }
     }
 
@@ -112,22 +130,27 @@ final class StatelessPersistenceEntityValidator {
         return configured == null || configured.isBlank() || isStatelessProvider(configured);
     }
 
-    private Set<String> resolveCandidateEntityTypes(
+    private Map<String, Boolean> resolveCandidateEntityTypes(
         PipelineCompilationContext ctx,
         List<PipelineAspectModel> persistenceAspects,
         String globalProvider
     ) {
-        Set<String> candidates = new LinkedHashSet<>();
+        Map<String, Boolean> candidates = new LinkedHashMap<>();
         PipelineTemplateConfig template = ctx.getPipelineTemplateConfig();
         List<PipelineStepModel> steps = ctx.getStepModels() == null ? List.of() : ctx.getStepModels();
 
         for (PipelineAspectModel aspect : persistenceAspects) {
             String aspectProvider = aspectProviderClass(aspect);
-            String effectiveProvider = aspectProvider.isBlank() ? globalProvider : aspectProvider;
+            boolean explicitOnAspect = !aspectProvider.isBlank();
+            String effectiveProvider = explicitOnAspect ? aspectProvider : globalProvider;
             if (!isStatelessActive(effectiveProvider)) {
                 continue;
             }
-            collectAspectCandidates(aspect, steps, template, candidates);
+            Set<String> aspectCandidates = new LinkedHashSet<>();
+            collectAspectCandidates(aspect, steps, template, aspectCandidates);
+            for (String candidate : aspectCandidates) {
+                candidates.merge(candidate, explicitOnAspect, Boolean::logicalOr);
+            }
         }
         return candidates;
     }
@@ -232,26 +255,35 @@ final class StatelessPersistenceEntityValidator {
         return false;
     }
 
-    private void validateEntityHierarchy(PipelineCompilationContext ctx, TypeElement rootEntity) {
+    private void validateEntityHierarchy(
+        PipelineCompilationContext ctx,
+        TypeElement rootEntity,
+        String recoveryGuidance
+    ) {
         TypeElement current = rootEntity;
-        Set<String> visited = new LinkedHashSet<>();
-        while (current != null && visited.add(current.getQualifiedName().toString())) {
+        Set<String> visitedHierarchy = new LinkedHashSet<>();
+        Set<String> activeEmbeddables = new LinkedHashSet<>();
+        boolean superclassListenersExcluded = false;
+        while (current != null && visitedHierarchy.add(current.getQualifiedName().toString())) {
             if ("java.lang.Object".contentEquals(current.getQualifiedName())) {
                 break;
             }
-            if (hasAnnotation(current, JPA_ENTITY_LISTENERS)) {
+            if (!superclassListenersExcluded && hasAnnotation(current, JPA_ENTITY_LISTENERS)) {
                 ctx.getCompilerDiagnostics().error(
                     "Entity '" + rootEntity.getQualifiedName() + "' (via '" + current.getQualifiedName()
                         + "') declares @EntityListeners, which is incompatible with the default "
                         + STATELESS_PROVIDER_SIMPLE + " (Mutiny.StatelessSession does not execute external "
-                        + "JPA entity listeners). Move the logic into @PrePersist/@PreUpdate or opt in to "
-                        + "managed JPA with -Apersistence.provider.class=org.pipelineframework.plugin.persistence.provider.ReactivePanachePersistenceProvider.");
+                        + "JPA entity listeners). Move the logic into @PrePersist/@PreUpdate or "
+                        + recoveryGuidance);
+            }
+            if (hasAnnotation(current, JPA_EXCLUDE_SUPERCLASS_LISTENERS)) {
+                superclassListenersExcluded = true;
             }
             for (Element enclosed : current.getEnclosedElements()) {
                 if (enclosed.getKind() != ElementKind.FIELD && enclosed.getKind() != ElementKind.METHOD) {
                     continue;
                 }
-                validateMember(ctx, rootEntity, enclosed);
+                validateMember(ctx, rootEntity, enclosed, "", activeEmbeddables, recoveryGuidance);
             }
             TypeMirror superclass = current.getSuperclass();
             if (superclass == null || superclass.getKind() != TypeKind.DECLARED) {
@@ -262,27 +294,81 @@ final class StatelessPersistenceEntityValidator {
         }
     }
 
-    private void validateMember(PipelineCompilationContext ctx, TypeElement rootEntity, Element member) {
+    private void validateEmbeddableHierarchy(
+        PipelineCompilationContext ctx,
+        TypeElement rootEntity,
+        TypeElement embeddableType,
+        String pathPrefix,
+        Set<String> activeEmbeddables,
+        String recoveryGuidance
+    ) {
+        String embeddableFqcn = embeddableType.getQualifiedName().toString();
+        if (!activeEmbeddables.add(embeddableFqcn)) {
+            return;
+        }
+        try {
+            TypeElement current = embeddableType;
+            Set<String> visitedHierarchy = new LinkedHashSet<>();
+            while (current != null && visitedHierarchy.add(current.getQualifiedName().toString())) {
+                if ("java.lang.Object".contentEquals(current.getQualifiedName())) {
+                    break;
+                }
+                for (Element enclosed : current.getEnclosedElements()) {
+                    if (enclosed.getKind() != ElementKind.FIELD && enclosed.getKind() != ElementKind.METHOD) {
+                        continue;
+                    }
+                    validateMember(ctx, rootEntity, enclosed, pathPrefix, activeEmbeddables, recoveryGuidance);
+                }
+                TypeMirror superclass = current.getSuperclass();
+                if (superclass == null || superclass.getKind() != TypeKind.DECLARED) {
+                    break;
+                }
+                Element superElement = ((DeclaredType) superclass).asElement();
+                current = superElement instanceof TypeElement superType ? superType : null;
+            }
+        } finally {
+            activeEmbeddables.remove(embeddableFqcn);
+        }
+    }
+
+    private void validateMember(
+        PipelineCompilationContext ctx,
+        TypeElement rootEntity,
+        Element member,
+        String pathPrefix,
+        Set<String> activeEmbeddables,
+        String recoveryGuidance
+    ) {
+        if (member.getModifiers().contains(Modifier.STATIC) || hasAnnotation(member, JPA_TRANSIENT)) {
+            return;
+        }
         String entityName = rootEntity.getQualifiedName().toString();
-        String memberName = member.getSimpleName().toString();
+        String memberName = pathPrefix.isEmpty()
+            ? member.getSimpleName().toString()
+            : pathPrefix + "." + member.getSimpleName();
+        boolean explicitlyEmbedded = false;
         for (AnnotationMirror mirror : member.getAnnotationMirrors()) {
             String annotationName = annotationQualifiedName(mirror);
+            if (JPA_EMBEDDED.equals(annotationName) || JPA_EMBEDDED_ID.equals(annotationName)) {
+                explicitlyEmbedded = true;
+                continue;
+            }
             if (UNSUPPORTED_COLLECTION_ASSOCIATIONS.contains(annotationName)) {
                 ctx.getCompilerDiagnostics().error(
                     "Entity '" + entityName + "' member '" + memberName + "' declares @"
                         + simpleName(annotationName) + ", which is incompatible with the default "
                         + STATELESS_PROVIDER_SIMPLE + " (Mutiny.StatelessSession does not manage "
-                        + "collection associations or JPA cascades). Map to a flat snapshot entity "
-                        + "or opt in to managed JPA with -Apersistence.provider.class=org.pipelineframework.plugin.persistence.provider.ReactivePanachePersistenceProvider.");
+                        + "collection associations or JPA cascades). Map to a flat snapshot entity or "
+                        + recoveryGuidance);
                 continue;
             }
             if (UNSUPPORTED_POST_CALLBACKS.contains(annotationName)) {
                 ctx.getCompilerDiagnostics().error(
                     "Entity '" + entityName + "' member '" + memberName + "' declares @"
                         + simpleName(annotationName) + ", which is incompatible with the default "
-                        + STATELESS_PROVIDER_SIMPLE + " (Mutiny.StatelessSession does not invoke post-commit "
-                        + "JPA entity callbacks). Remove the callback or opt in to managed JPA with "
-                        + "-Apersistence.provider.class=org.pipelineframework.plugin.persistence.provider.ReactivePanachePersistenceProvider.");
+                        + STATELESS_PROVIDER_SIMPLE + " (Mutiny.StatelessSession does not invoke "
+                        + "post-persist and post-update JPA entity callbacks). Remove the callback or "
+                        + recoveryGuidance);
                 continue;
             }
             if (SINGLE_VALUED_ASSOCIATIONS.contains(annotationName)) {
@@ -291,8 +377,7 @@ final class StatelessPersistenceEntityValidator {
                         "Entity '" + entityName + "' member '" + memberName + "' declares @"
                             + simpleName(annotationName) + "(cascade=...), which is incompatible with the default "
                             + STATELESS_PROVIDER_SIMPLE + " (Mutiny.StatelessSession does not execute "
-                            + "JPA cascades). Map to a flat snapshot entity or opt in to managed JPA with "
-                            + "-Apersistence.provider.class=org.pipelineframework.plugin.persistence.provider.ReactivePanachePersistenceProvider.");
+                            + "JPA cascades). Map to a flat snapshot entity or " + recoveryGuidance);
                 }
                 if (hasLazyFetch(mirror)) {
                     ctx.getCompilerDiagnostics().error(
@@ -300,13 +385,42 @@ final class StatelessPersistenceEntityValidator {
                             + simpleName(annotationName) + "(fetch=LAZY), which is incompatible with the default "
                             + STATELESS_PROVIDER_SIMPLE + " (Mutiny.StatelessSession has no first-level "
                             + "persistence context for lazy proxies). Map to a flat snapshot entity or "
-                            + "opt in to managed JPA with -Apersistence.provider.class=org.pipelineframework.plugin.persistence.provider.ReactivePanachePersistenceProvider.");
+                            + recoveryGuidance);
                 }
             }
         }
+
+        Optional<TypeElement> embeddedType = resolveEmbeddedType(member, explicitlyEmbedded);
+        embeddedType.ifPresent(typeElement ->
+            validateEmbeddableHierarchy(ctx, rootEntity, typeElement, memberName, activeEmbeddables, recoveryGuidance));
     }
 
-    private boolean hasAnnotation(TypeElement element, String annotationFqcn) {
+    private Optional<TypeElement> resolveEmbeddedType(Element member, boolean explicitlyEmbedded) {
+        TypeMirror memberType;
+        if (member instanceof VariableElement field) {
+            memberType = field.asType();
+        } else if (member instanceof ExecutableElement method && method.getParameters().isEmpty()) {
+            memberType = method.getReturnType();
+        } else {
+            return Optional.empty();
+        }
+        if (memberType == null || memberType.getKind() != TypeKind.DECLARED) {
+            return Optional.empty();
+        }
+        Element element = ((DeclaredType) memberType).asElement();
+        if (!(element instanceof TypeElement typeElement)) {
+            return Optional.empty();
+        }
+        if (!explicitlyEmbedded && !hasAnnotation(typeElement, JPA_EMBEDDABLE)) {
+            return Optional.empty();
+        }
+        if (hasAnnotation(typeElement, JPA_ENTITY)) {
+            return Optional.empty();
+        }
+        return Optional.of(typeElement);
+    }
+
+    private boolean hasAnnotation(Element element, String annotationFqcn) {
         for (AnnotationMirror mirror : element.getAnnotationMirrors()) {
             if (annotationFqcn.equals(annotationQualifiedName(mirror))) {
                 return true;
