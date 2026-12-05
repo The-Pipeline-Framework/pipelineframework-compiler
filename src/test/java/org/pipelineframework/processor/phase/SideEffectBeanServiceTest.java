@@ -64,4 +64,79 @@ class SideEffectBeanServiceTest {
         assertTrue(source.contains("extends CacheService<DocumentDto>"));
         assertTrue(source.contains("import org.example.dto.DocumentDto;"));
     }
+
+    @Test
+    void v3PersistenceBeanOverridesToPersistenceRepresentationForBatchAndUnaryReuse() throws Exception {
+        Path yaml = output.resolve("pipeline-persistence.yaml");
+        Files.writeString(yaml, """
+            version: 3
+            appName: Persistence Side Effect Test
+            basePackage: org.example
+            transport: LOCAL
+            types:
+              PaymentRecord:
+                fields:
+                  - [id, string]
+                mappings:
+                  persistence:
+                    type: org.example.persistence.PaymentRecordEntity
+                    mapper: org.example.mapper.PaymentRecordPersistenceMapper
+            steps:
+              - name: process payment
+                service: org.example.service.ProcessPaymentService
+                cardinality: ONE_TO_ONE
+                input: PaymentRecord
+                output: PaymentRecord
+            """);
+        PipelineCompilationContext context = mock(PipelineCompilationContext.class);
+        ProcessingEnvironment environment = mock(ProcessingEnvironment.class);
+        Elements elements = mock(Elements.class);
+        javax.lang.model.util.Types types = mock(javax.lang.model.util.Types.class);
+        javax.lang.model.element.TypeElement domainElement = mock(javax.lang.model.element.TypeElement.class);
+        javax.lang.model.element.TypeElement repElement = mock(javax.lang.model.element.TypeElement.class);
+        javax.lang.model.element.TypeElement mapperElement = mock(javax.lang.model.element.TypeElement.class);
+        javax.lang.model.element.TypeElement mapperContract = mock(javax.lang.model.element.TypeElement.class);
+        javax.lang.model.type.TypeMirror domainMirror = mock(javax.lang.model.type.TypeMirror.class);
+        javax.lang.model.type.TypeMirror repMirror = mock(javax.lang.model.type.TypeMirror.class);
+        javax.lang.model.type.TypeMirror mapperMirror = mock(javax.lang.model.type.TypeMirror.class);
+        javax.lang.model.type.DeclaredType expectedContract = mock(javax.lang.model.type.DeclaredType.class);
+        when(context.getProcessingEnv()).thenReturn(environment);
+        when(environment.getElementUtils()).thenReturn(elements);
+        when(environment.getTypeUtils()).thenReturn(types);
+        when(elements.getTypeElement("org.example.domain.PaymentRecord")).thenReturn(domainElement);
+        when(elements.getTypeElement("org.example.persistence.PaymentRecordEntity")).thenReturn(repElement);
+        when(elements.getTypeElement("org.example.mapper.PaymentRecordPersistenceMapper")).thenReturn(mapperElement);
+        when(elements.getTypeElement("org.pipelineframework.mapper.Mapper")).thenReturn(mapperContract);
+        when(domainElement.asType()).thenReturn(domainMirror);
+        when(repElement.asType()).thenReturn(repMirror);
+        when(mapperElement.asType()).thenReturn(mapperMirror);
+        when(types.getDeclaredType(mapperContract, domainMirror, repMirror)).thenReturn(expectedContract);
+        when(types.isAssignable(mapperMirror, expectedContract)).thenReturn(true);
+        when(context.getGeneratedSourcesRoot()).thenReturn(output);
+        PipelineTemplateConfig template = new org.pipelineframework.config.template.PipelineTemplateConfigLoader().load(yaml);
+        when(context.getPipelineTemplateConfig()).thenReturn(template);
+
+        ClassName paymentRecord = ClassName.get("org.example.domain", "PaymentRecord");
+        PipelineStepModel model = new PipelineStepModel.Builder()
+            .serviceName("ObservePersistencePaymentRecordSideEffectService")
+            .servicePackage("org.example.service")
+            .serviceClassName(ClassName.get("org.pipelineframework.plugin.persistence", "PersistenceService"))
+            .streamingShape(StreamingShape.UNARY_UNARY)
+            .executionMode(ExecutionMode.DEFAULT)
+            .sideEffect(true)
+            .inputMapping(TypeMapping.canonical(paymentRecord, "PaymentRecord"))
+            .outputMapping(TypeMapping.canonical(paymentRecord, "PaymentRecord"))
+            .enabledTargets(Set.of())
+            .build();
+
+        new SideEffectBeanService(new GenerationPathResolver()).generateSideEffectBean(
+            context, model, DeploymentRole.ORCHESTRATOR_CLIENT, DeploymentRole.ORCHESTRATOR_CLIENT, null);
+
+        String source = Files.readString(output.resolve(
+            "orchestrator-client/org/example/service/pipeline/ObservePersistencePaymentRecordSideEffectService.java"));
+        assertTrue(source.contains("extends PersistenceService<PaymentRecord>"));
+        assertTrue(source.contains("protected Object toPersistenceRepresentation(PaymentRecord item)"));
+        assertTrue(source.contains("return representationMapper.toExternal(item);"));
+        assertTrue(source.contains("return persistRepresentation(representationMapper.toExternal(item)).replaceWith(item);"));
+    }
 }

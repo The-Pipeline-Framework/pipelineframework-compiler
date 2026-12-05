@@ -88,6 +88,13 @@ public class SideEffectBeanService {
             beanBuilder.addField(FieldSpec.builder(mapping.mapperType(), "representationMapper", Modifier.PRIVATE)
                 .addAnnotation(AnnotationSpec.builder(ClassName.get("jakarta.inject", "Inject")).build())
                 .build());
+            beanBuilder.addMethod(MethodSpec.methodBuilder("toPersistenceRepresentation")
+                .addAnnotation(Override.class)
+                .addModifiers(Modifier.PROTECTED)
+                .returns(ClassName.OBJECT)
+                .addParameter(observedType, "item")
+                .addStatement("return representationMapper.toExternal(item)")
+                .build());
             beanBuilder.addMethod(MethodSpec.methodBuilder("process")
                 .addAnnotation(Override.class)
                 .addModifiers(Modifier.PUBLIC)
