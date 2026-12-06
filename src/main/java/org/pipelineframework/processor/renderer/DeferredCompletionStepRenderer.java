@@ -128,6 +128,16 @@ public class DeferredCompletionStepRenderer {
             .addMethod(applyOneToOne(completion, operationOutputType, finalOutputType))
             .addMethod(applyAwaitPerItem(completion, operationOutputType, finalOutputType));
 
+        if (completion.inlineProjector().isPresent() && completion.completionProjector().isPresent()) {
+            new InlineAwaitProjectorRenderer().render(
+                completion.completionProjector().orElseThrow(),
+                completion.inlineProjector().orElseThrow(),
+                descriptorInput,
+                completion.completionPayloadType().orElse(descriptorOutput),
+                descriptorOutput,
+                ctx);
+        }
+
         JavaFile.builder(pipelinePackage, type.build()).build().writeTo(ctx.outputDir());
         return descriptorMetadata;
     }

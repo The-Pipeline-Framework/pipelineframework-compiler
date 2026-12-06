@@ -146,15 +146,26 @@ public class PipelineContractMetadataGenerator {
         if (model.steps().isEmpty()) {
             throw new IllegalArgumentException("Polyglot compilation requires at least one pipeline step");
         }
-        Map<String, PipelineYamlStep> yamlByToken = indexYamlSteps(yamlConfig);
+        Map<String, PipelineYamlStep> rootYamlByToken = indexRootYamlSteps(yamlConfig);
         List<Map<String, Object>> steps = new ArrayList<>();
         for (int i = 0; i < model.steps().size(); i++) {
             var step = model.steps().get(i);
-            PipelineYamlStep yamlStep = yamlByToken.get(normalizeStepToken(step.name()));
+            PipelineYamlStep yamlStep = rootYamlByToken.get(normalizeStepToken(step.name()));
             String kind = yamlStep == null ? "internal" : yamlStep.kind();
             String cardinality = normalizePolyglotCardinality(step.cardinality());
-            steps.add(logicalStep(i, step.name(), kind, cardinality,
-                step.inputTypeName(), step.outputTypeName()));
+            Map<String, Object> descriptor = logicalStep(i, step.name(), kind, cardinality,
+                step.inputTypeName(), step.outputTypeName());
+            if (yamlStep != null && yamlStep.inlineExpression().isPresent()) {
+                descriptor.put("inlineExpression", immutableSortedMap(
+                    org.pipelineframework.config.expression.PureExprCanonicalizer.toMap(
+                        yamlStep.inlineExpression().orElseThrow())));
+            }
+            if (yamlStep != null && yamlStep.parallel().isPresent()) {
+                descriptor.put("parallel", immutableSortedMap(
+                    org.pipelineframework.config.parallel.ParallelContractCodec.toMap(
+                        yamlStep.parallel().orElseThrow())));
+            }
+            steps.add(descriptor);
         }
         String inputContract = model.inputContract() != null && !model.inputContract().isBlank()
             ? model.inputContract()
@@ -469,12 +480,14 @@ public class PipelineContractMetadataGenerator {
 
     private List<Map<String, Object>> stepDescriptors(PipelineCompilationContext ctx) {
         PipelineYamlConfig config = loadPipelineConfig(ctx);
-        Map<String, PipelineYamlStep> yamlByName = indexYamlSteps(config);
+        Map<String, Map<String, PipelineYamlStep>> yamlByDefinition = indexYamlStepsByDefinition(config);
         List<PipelineStepModel> orderedModels = orderModels(ctx.getStepModels(), config);
         List<Map<String, Object>> descriptors = new ArrayList<>();
         for (int i = 0; i < orderedModels.size(); i++) {
             PipelineStepModel model = orderedModels.get(i);
-            PipelineYamlStep yamlStep = yamlByName.get(matchedStepToken(model, yamlByName.keySet()));
+            String definitionId = model.definition() == null ? "$root" : model.definition().logicalId();
+            Map<String, PipelineYamlStep> ownedYamlSteps = yamlByDefinition.getOrDefault(definitionId, Map.of());
+            PipelineYamlStep yamlStep = ownedYamlSteps.get(matchedStepToken(model, ownedYamlSteps.keySet()));
             Map<String, Object> descriptor = logicalStep(i,
                 yamlStep == null ? stripTrailingService(model.generatedName()) : yamlStep.name(),
                 inferKind(model),
@@ -491,6 +504,16 @@ public class PipelineContractMetadataGenerator {
             if (yamlStep != null && yamlStep.paging().isPresent()) {
                 descriptor.put("paging", Map.of(
                     "maxRecords", yamlStep.paging().orElseThrow().maxRecords()));
+            }
+            if (yamlStep != null && yamlStep.inlineExpression().isPresent()) {
+                descriptor.put("inlineExpression", immutableSortedMap(
+                    org.pipelineframework.config.expression.PureExprCanonicalizer.toMap(
+                        yamlStep.inlineExpression().orElseThrow())));
+            }
+            if (yamlStep != null && yamlStep.parallel().isPresent()) {
+                descriptor.put("parallel", immutableSortedMap(
+                    org.pipelineframework.config.parallel.ParallelContractCodec.toMap(
+                        yamlStep.parallel().orElseThrow())));
             }
             model.deferredCompletionSelection().ifPresent(selection ->
                 descriptor.put("deferredCompletion", deferredCompletion(model, selection, ctx)));
@@ -585,7 +608,7 @@ public class PipelineContractMetadataGenerator {
         return new PipelineYamlConfigLocator().locate(ctx.getModuleDir());
     }
 
-    private static Map<String, PipelineYamlStep> indexYamlSteps(PipelineYamlConfig config) {
+    private static Map<String, PipelineYamlStep> indexRootYamlSteps(PipelineYamlConfig config) {
         if (config == null || config.steps() == null) {
             return Map.of();
         }
@@ -596,45 +619,66 @@ public class PipelineContractMetadataGenerator {
             }
             indexed.put(normalizeStepToken(step.name()), step);
         }
-        config.localPipelines().values().stream()
-            .flatMap(List::stream)
-            .filter(Objects::nonNull)
-            .filter(step -> step.name() != null)
-            .forEach(step -> indexed.put(normalizeStepToken(step.name()), step));
         return indexed;
+    }
+
+    private static Map<String, Map<String, PipelineYamlStep>> indexYamlStepsByDefinition(PipelineYamlConfig config) {
+        if (config == null) {
+            return Map.of();
+        }
+        Map<String, Map<String, PipelineYamlStep>> byDefinition = new LinkedHashMap<>();
+        byDefinition.put("$root", indexRootYamlSteps(config));
+        config.localPipelines().forEach((defName, defSteps) -> {
+            if (defName == null || defSteps == null) {
+                return;
+            }
+            Map<String, PipelineYamlStep> localIndexed = new LinkedHashMap<>();
+            for (PipelineYamlStep step : defSteps) {
+                if (step == null || step.name() == null) {
+                    continue;
+                }
+                localIndexed.put(normalizeStepToken(step.name()), step);
+            }
+            byDefinition.put(defName, localIndexed);
+        });
+        return byDefinition;
     }
 
     private static List<PipelineStepModel> orderModels(List<PipelineStepModel> models, PipelineYamlConfig config) {
         if (config == null || config.steps() == null || config.steps().isEmpty()) {
             return models.stream().filter(model -> !model.sideEffect()).toList();
         }
-        Set<String> authoredTokens = indexYamlSteps(config).keySet();
-        Map<String, PipelineStepModel> byToken = new LinkedHashMap<>();
+        Map<String, Map<String, PipelineYamlStep>> yamlByDefinition = indexYamlStepsByDefinition(config);
+        Map<String, PipelineStepModel> byDefinitionAndToken = new LinkedHashMap<>();
         for (PipelineStepModel model : models) {
             if (model.sideEffect()) {
                 continue;
             }
-            byToken.put(matchedStepToken(model, authoredTokens), model);
+            String defId = model.definition() == null ? "$root" : model.definition().logicalId();
+            Set<String> ownedTokens = yamlByDefinition.getOrDefault(defId, Map.of()).keySet();
+            byDefinitionAndToken.put(defId + "::" + matchedStepToken(model, ownedTokens), model);
         }
         List<PipelineStepModel> ordered = new ArrayList<>();
         Set<PipelineStepModel> added = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
-        Set<String> addedTokens = new java.util.LinkedHashSet<>();
+        Set<String> addedKeys = new java.util.LinkedHashSet<>();
         for (PipelineYamlStep step : config.steps()) {
             if (step == null || step.name() == null) {
                 continue;
             }
-            String token = normalizeStepToken(step.name());
-            PipelineStepModel model = byToken.get(token);
+            String key = "$root::" + normalizeStepToken(step.name());
+            PipelineStepModel model = byDefinitionAndToken.get(key);
             if (model != null && added.add(model)) {
                 ordered.add(model);
-                addedTokens.add(token);
+                addedKeys.add(key);
             }
         }
         for (PipelineStepModel model : models) {
-            String token = matchedStepToken(model, authoredTokens);
-            if (!model.sideEffect() && !addedTokens.contains(token) && added.add(model)) {
+            String defId = model.definition() == null ? "$root" : model.definition().logicalId();
+            Set<String> ownedTokens = yamlByDefinition.getOrDefault(defId, Map.of()).keySet();
+            String key = defId + "::" + matchedStepToken(model, ownedTokens);
+            if (!model.sideEffect() && !addedKeys.contains(key) && added.add(model)) {
                 ordered.add(model);
-                addedTokens.add(token);
+                addedKeys.add(key);
             }
         }
         return ordered;
@@ -671,6 +715,12 @@ public class PipelineContractMetadataGenerator {
         }
         if (model.enabledTargets().contains(GenerationTarget.QUERY_CLIENT_STEP)) {
             return "query";
+        }
+        if (model.enabledTargets().contains(GenerationTarget.EXPRESSION_STEP)) {
+            return "expression";
+        }
+        if (model.enabledTargets().contains(GenerationTarget.PARALLEL_JOIN_STEP)) {
+            return "parallel";
         }
         return "internal";
     }
