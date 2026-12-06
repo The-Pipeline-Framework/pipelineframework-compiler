@@ -98,6 +98,7 @@ public class LocalClientStepRenderer implements PipelineRenderer<LocalBinding> {
                 .build());
         if (model.sideEffect()) {
             clientStepBuilder.addSuperinterface(ClassName.get("org.pipelineframework.cache", "CacheReadBypass"));
+            clientStepBuilder.addSuperinterface(RuntimeSymbols.PARALLELISM_HINTS);
         }
 
         TypeName serviceType = resolveServiceType(model);
@@ -109,16 +110,46 @@ public class LocalClientStepRenderer implements PipelineRenderer<LocalBinding> {
         clientStepBuilder.addMethod(MethodSpec.constructorBuilder()
             .addModifiers(Modifier.PUBLIC)
             .build());
+        if (model.sideEffect()) {
+            clientStepBuilder.addMethod(MethodSpec.methodBuilder("orderingRequirement")
+                .addAnnotation(Override.class)
+                .addModifiers(Modifier.PUBLIC)
+                .returns(OrderingRequirement.class)
+                .beginControlFlow("if (this.service instanceof $T hints)", RuntimeSymbols.PARALLELISM_HINTS)
+                .addStatement("return hints.orderingRequirement()")
+                .endControlFlow()
+                .addStatement("return $T.$L", OrderingRequirement.class, model.orderingRequirement().name())
+                .build());
+            clientStepBuilder.addMethod(MethodSpec.methodBuilder("threadSafety")
+                .addAnnotation(Override.class)
+                .addModifiers(Modifier.PUBLIC)
+                .returns(ThreadSafety.class)
+                .beginControlFlow("if (this.service instanceof $T hints)", RuntimeSymbols.PARALLELISM_HINTS)
+                .addStatement("return hints.threadSafety()")
+                .endControlFlow()
+                .addStatement("return $T.$L", ThreadSafety.class, model.threadSafety().name())
+                .build());
+        }
 
         ClassName configurableStep = ClassName.get("org.pipelineframework.step", "ConfigurableStep");
         clientStepBuilder.superclass(configurableStep);
 
+        boolean directStreamSideEffect = model.sideEffect()
+            && model.streamingShape() == org.pipelineframework.processor.ir.StreamingShape.UNARY_UNARY
+            && model.observationProjection().isEmpty()
+            && inputType.equals(outputType);
+
         ClassName stepInterface;
         switch (model.streamingShape()) {
             case UNARY_UNARY -> {
-                stepInterface = RuntimeSymbols.STEP_ONE_TO_ONE;
                 clientStepBuilder.addSuperinterface(ClassName.get("org.pipelineframework.cache", "CacheKeyTarget"));
-                clientStepBuilder.addSuperinterface(ParameterizedTypeName.get(stepInterface, inputType, outputType));
+                if (directStreamSideEffect) {
+                    clientStepBuilder.addSuperinterface(ParameterizedTypeName.get(
+                        RuntimeSymbols.STEP_SIDE_EFFECT, inputType));
+                } else {
+                    stepInterface = RuntimeSymbols.STEP_ONE_TO_ONE;
+                    clientStepBuilder.addSuperinterface(ParameterizedTypeName.get(stepInterface, inputType, outputType));
+                }
                 MethodSpec cacheKeyTargetMethod = MethodSpec.methodBuilder("cacheKeyTargetType")
                     .addAnnotation(Override.class)
                     .addModifiers(Modifier.PUBLIC)
@@ -220,6 +251,30 @@ public class LocalClientStepRenderer implements PipelineRenderer<LocalBinding> {
                 }
                 MethodSpec applyOneToOneMethod = method.build();
                 clientStepBuilder.addMethod(applyOneToOneMethod);
+                if (directStreamSideEffect) {
+                    clientStepBuilder.addMethod(MethodSpec.methodBuilder("supportsStreamExecution")
+                        .addAnnotation(Override.class)
+                        .addModifiers(Modifier.PUBLIC)
+                        .returns(boolean.class)
+                        .addStatement("return this.service instanceof $T<?> sideEffect && sideEffect.supportsStreamExecution()",
+                            RuntimeSymbols.REACTIVE_STREAM_SIDE_EFFECT_SERVICE)
+                        .build());
+                    clientStepBuilder.addMethod(MethodSpec.methodBuilder("applyStream")
+                        .addAnnotation(Override.class)
+                        .addAnnotation(AnnotationSpec.builder(SuppressWarnings.class)
+                            .addMember("value", "$S", "unchecked")
+                            .build())
+                        .addModifiers(Modifier.PUBLIC)
+                        .returns(ParameterizedTypeName.get(RuntimeSymbols.MULTI, outputType))
+                        .addParameter(ParameterizedTypeName.get(RuntimeSymbols.MULTI, inputType), "inputs")
+                        .beginControlFlow("if (this.service instanceof $T<?> sideEffect && sideEffect.supportsStreamExecution())",
+                            RuntimeSymbols.REACTIVE_STREAM_SIDE_EFFECT_SERVICE)
+                        .addStatement("return $T.traceMulti($S, $S, (($T<$T>) sideEffect).process(inputs))",
+                            tracing, rpcServiceName, rpcMethodName, RuntimeSymbols.REACTIVE_STREAM_SIDE_EFFECT_SERVICE, inputType)
+                        .endControlFlow()
+                        .addStatement("return $T.super.applyStream(inputs)", RuntimeSymbols.STEP_SIDE_EFFECT)
+                        .build());
+                }
             }
             default -> throw new IllegalStateException(
                 "Unsupported streaming shape for local call " + rpcServiceName + "." + rpcMethodName

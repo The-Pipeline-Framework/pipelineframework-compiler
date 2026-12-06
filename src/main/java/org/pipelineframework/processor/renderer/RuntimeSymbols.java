@@ -12,9 +12,15 @@ final class RuntimeSymbols {
     static final ClassName INJECT = type("jakarta.inject", "Inject");
     static final ClassName PIPELINE_RUNNER = type("org.pipelineframework", "PipelineRunner");
     static final ClassName STEP_ONE_TO_ONE = type("org.pipelineframework.step", "StepOneToOne");
+    static final ClassName STEP_SIDE_EFFECT = type("org.pipelineframework.step", "StepSideEffect");
     static final ClassName STEP_ONE_TO_MANY = type("org.pipelineframework.step", "StepOneToMany");
     static final ClassName STEP_MANY_TO_ONE = type("org.pipelineframework.step", "StepManyToOne");
+    static final ClassName PARALLELISM_HINTS = type("org.pipelineframework.parallelism", "ParallelismHints");
     static final ClassName REACTIVE_SERVICE = type("org.pipelineframework.service", "ReactiveService");
+    static final ClassName REACTIVE_SIDE_EFFECT_SERVICE =
+        type("org.pipelineframework.service", "ReactiveSideEffectService");
+    static final ClassName REACTIVE_STREAM_SIDE_EFFECT_SERVICE =
+        type("org.pipelineframework.service", "ReactiveStreamSideEffectService");
     static final ClassName REACTIVE_STREAMING_SERVICE = type("org.pipelineframework.service", "ReactiveStreamingService");
     static final ClassName REACTIVE_STREAMING_CLIENT_SERVICE =
         type("org.pipelineframework.service", "ReactiveStreamingClientService");
