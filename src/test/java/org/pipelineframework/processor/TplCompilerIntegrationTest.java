@@ -22,6 +22,8 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.pipelineframework.compiler.polyglot.PolyglotCompiler;
 import org.pipelineframework.config.template.PipelineTemplateConfigLoader;
 import org.pipelineframework.processor.block.BlockDefinitionImporter;
@@ -35,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * covering OB-1 (wire/IDL continuity), OB-9 (Polyglot TS/Python/PHP parity), and packaged
  * {@code .tpl} Block imports (ADR-0096).
  */
+@ResourceLock(Resources.SYSTEM_PROPERTIES)
 class TplCompilerIntegrationTest {
 
     private static final String FULL_V3_YAML = """

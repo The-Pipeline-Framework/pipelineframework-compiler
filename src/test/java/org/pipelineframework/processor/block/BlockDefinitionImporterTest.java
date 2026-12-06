@@ -13,9 +13,12 @@ import java.util.LinkedHashMap;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.pipelineframework.config.template.PipelineTemplateConfigLoader;
 import org.pipelineframework.proto.PipelineProtoGenerator;
 
+@ResourceLock(Resources.SYSTEM_PROPERTIES)
 class BlockDefinitionImporterTest {
     @TempDir Path directory;
 
