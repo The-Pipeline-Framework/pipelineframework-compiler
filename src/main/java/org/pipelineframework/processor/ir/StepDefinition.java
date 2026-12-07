@@ -52,7 +52,9 @@ public record StepDefinition(
     Optional<String> pipelineReference,
     Optional<String> dynamicOperationSource,
     Optional<ConnectorOperationSelection> connectorOperationSelection,
-    Optional<DeferredCompletionDefinition> deferredCompletion
+    Optional<DeferredCompletionDefinition> deferredCompletion,
+    Optional<org.pipelineframework.config.expression.InlineStepContract> inlineExpression,
+    Optional<org.pipelineframework.config.parallel.ParallelForkJoinContract> parallelContract
 ) {
     public StepDefinition {
         Objects.requireNonNull(name, "name");
@@ -65,6 +67,8 @@ public record StepDefinition(
         dynamicOperationSource = normalized(dynamicOperationSource);
         connectorOperationSelection = connectorOperationSelection == null ? Optional.empty() : connectorOperationSelection;
         deferredCompletion = deferredCompletion == null ? Optional.empty() : deferredCompletion;
+        inlineExpression = inlineExpression == null ? Optional.empty() : inlineExpression;
+        parallelContract = parallelContract == null ? Optional.empty() : parallelContract;
         commandConfig = commandConfig == null ? Map.of() : Map.copyOf(commandConfig);
         queryConfig = queryConfig == null ? Map.of() : Map.copyOf(queryConfig);
         queryKeyFields = queryKeyFields == null ? List.of() : List.copyOf(queryKeyFields);
@@ -77,6 +81,12 @@ public record StepDefinition(
         if (executionClass != null && remoteExecution != null) {
             throw new IllegalArgumentException("executionClass and remoteExecution are mutually exclusive");
         }
+        if (kind == StepKind.EXPRESSION && inlineExpression.isEmpty()) {
+            throw new IllegalArgumentException("EXPRESSION step requires inlineExpression contract");
+        }
+        if (kind == StepKind.PARALLEL && parallelContract.isEmpty()) {
+            throw new IllegalArgumentException("PARALLEL step requires parallelContract");
+        }
         deferredCompletion.ifPresent(completion -> {
             boolean callback = completion.callback().isPresent();
             if ((callback && kind != StepKind.COMMAND)
@@ -88,6 +98,56 @@ public record StepDefinition(
         StepExecutionShape.from(kind, dynamicOperationSource).validate(new StepExecutionShape.Contract(
             kind, executionClass, remoteExecution, inputType, outputType, pipelineReference,
             command, commandIdGenerator, queryId));
+    }
+
+    /** Compatibility constructor for definitions without inline expression or parallel contracts. */
+    public StepDefinition(
+        String name, StepKind kind, @Nullable ClassName executionClass, Optional<String> delegatedMethodName,
+        @Nullable PipelineTemplateStepExecution remoteExecution, @Nullable String command,
+        @Nullable ClassName commandIdGenerator, @Nullable String duplicatePolicy, Map<String, Object> commandConfig,
+        @Nullable String queryId, Map<String, Object> queryConfig, List<String> queryKeyFields,
+        @Nullable ClassName inboundMapper, @Nullable ClassName outboundMapper, @Nullable ClassName externalMapper,
+        MapperFallbackMode mapperFallback, @Nullable ClassName inputType, @Nullable ClassName outputType,
+        @Nullable StreamingShape streamingShapeHint, boolean runOnVirtualThreads, List<String> accepts,
+        boolean terminal, Optional<String> pipelineReference, Optional<String> dynamicOperationSource,
+        Optional<ConnectorOperationSelection> connectorOperationSelection,
+        Optional<DeferredCompletionDefinition> deferredCompletion
+    ) {
+        this(name, kind, executionClass, delegatedMethodName, remoteExecution, command, commandIdGenerator,
+            duplicatePolicy, commandConfig, queryId, queryConfig, queryKeyFields, inboundMapper, outboundMapper,
+            externalMapper, mapperFallback, inputType, outputType, streamingShapeHint, runOnVirtualThreads,
+            accepts, terminal, pipelineReference, dynamicOperationSource, connectorOperationSelection,
+            deferredCompletion, Optional.empty(), Optional.empty());
+    }
+
+    public static StepDefinition expression(
+        String name,
+        ClassName inputType,
+        ClassName outputType,
+        List<String> accepts,
+        boolean terminal,
+        org.pipelineframework.config.expression.InlineStepContract contract
+    ) {
+        return new StepDefinition(name, StepKind.EXPRESSION, null, Optional.empty(), null,
+            null, null, null, Map.of(), null, Map.of(), List.of(), null, null, null,
+            MapperFallbackMode.NONE, inputType, outputType, StreamingShape.UNARY_UNARY, false, accepts, terminal,
+            Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(),
+            Optional.of(Objects.requireNonNull(contract, "contract")), Optional.empty());
+    }
+
+    public static StepDefinition parallel(
+        String name,
+        ClassName inputType,
+        ClassName outputType,
+        List<String> accepts,
+        boolean terminal,
+        org.pipelineframework.config.parallel.ParallelForkJoinContract contract
+    ) {
+        return new StepDefinition(name, StepKind.PARALLEL, null, Optional.empty(), null,
+            null, null, null, Map.of(), null, Map.of(), List.of(), null, null, null,
+            MapperFallbackMode.NONE, inputType, outputType, StreamingShape.UNARY_UNARY, false, accepts, terminal,
+            Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(),
+            Optional.empty(), Optional.of(Objects.requireNonNull(contract, "contract")));
     }
 
     public StepExecutionShape executionShape() {
@@ -114,7 +174,8 @@ public record StepDefinition(
             command, commandIdGenerator, duplicatePolicy, commandConfig, queryId, queryConfig, queryKeyFields,
             inboundMapper, outboundMapper, externalMapper, mapperFallback, inputType, outputType,
             streamingShapeHint, runOnVirtualThreads, accepts, terminal, pipelineReference, dynamicOperationSource,
-            Optional.of(Objects.requireNonNull(selection, "selection")), deferredCompletion);
+            Optional.of(Objects.requireNonNull(selection, "selection")), deferredCompletion,
+            inlineExpression, parallelContract);
     }
 
     public StepDefinition withDeferredCompletion(DeferredCompletionDefinition completion) {
@@ -122,7 +183,8 @@ public record StepDefinition(
             command, commandIdGenerator, duplicatePolicy, commandConfig, queryId, queryConfig, queryKeyFields,
             inboundMapper, outboundMapper, externalMapper, mapperFallback, inputType, outputType,
             streamingShapeHint, runOnVirtualThreads, accepts, terminal, pipelineReference, dynamicOperationSource,
-            connectorOperationSelection, Optional.of(Objects.requireNonNull(completion, "completion")));
+            connectorOperationSelection, Optional.of(Objects.requireNonNull(completion, "completion")),
+            inlineExpression, parallelContract);
     }
 
     /** Convenience constructor for ordinary authored operations used by compiler tests. */

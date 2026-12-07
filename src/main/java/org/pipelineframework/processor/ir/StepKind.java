@@ -50,5 +50,11 @@ public enum StepKind {
     QUERY,
 
     /** A statically linked local pipeline definition invoked as an ordinary typed step. */
-    PIPELINE
+    PIPELINE,
+
+    /** A total, deterministic pure inline expression step (.project, .route, or .guard; ADR-0097). */
+    EXPRESSION,
+
+    /** A structured single-engine parallel fork-join step (.par; ADR-0098). */
+    PARALLEL
 }

@@ -132,9 +132,20 @@ public final class PolyglotCompiler {
         PipelineTemplateTypeModel typeModel,
         Map<String, String> definitionFingerprints,
         List<CompiledStep> steps,
+        List<CompiledStep> armForeignSteps,
         List<CompiledConnectorOperation> polyglotQueries,
         List<CompiledConnectorOperation> polyglotCommands
     ) {
+        List<CompiledStep> allForeignSteps() {
+            List<CompiledStep> out = new ArrayList<>();
+            for (CompiledStep step : steps) {
+                if (step.host() == StepHost.FOREIGN_FUNCTION) {
+                    out.add(step);
+                }
+            }
+            out.addAll(armForeignSteps);
+            return List.copyOf(out);
+        }
     }
 
     record CompiledStep(
@@ -153,8 +164,23 @@ public final class PolyglotCompiler {
         Optional<String> connectorBinding,
         Optional<String> connectorProvider,
         Optional<String> connectorOperation,
-        Optional<Integer> connectorOperationVersion
+        Optional<Integer> connectorOperationVersion,
+        Optional<Map<String, Object>> inlineExpression,
+        Optional<Map<String, Object>> parallel
     ) {
+        CompiledStep(
+            int stepIndex, String authoredName, String stepId, String handlerKey, String kind,
+            String cardinality, StepHost host, Optional<String> endpointPath,
+            String inputCanonicalTypeId, String inputDefinitionFingerprint,
+            String outputCanonicalTypeId, String outputDefinitionFingerprint,
+            Optional<String> connectorBinding, Optional<String> connectorProvider,
+            Optional<String> connectorOperation, Optional<Integer> connectorOperationVersion
+        ) {
+            this(stepIndex, authoredName, stepId, handlerKey, kind, cardinality, host, endpointPath,
+                inputCanonicalTypeId, inputDefinitionFingerprint, outputCanonicalTypeId, outputDefinitionFingerprint,
+                connectorBinding, connectorProvider, connectorOperation, connectorOperationVersion,
+                Optional.empty(), Optional.empty());
+        }
     }
 
     record CompiledConnectorOperation(
@@ -410,6 +436,7 @@ public final class PolyglotCompiler {
         Set<String> usedStepIds = new LinkedHashSet<>();
         Set<String> usedHandlerKeys = new LinkedHashSet<>();
         List<CompiledStep> compiledSteps = new ArrayList<>();
+        List<CompiledStep> armForeignSteps = new ArrayList<>();
         Map<String, CompiledConnectorOperation> polyglotQueries = new LinkedHashMap<>();
         Map<String, CompiledConnectorOperation> polyglotCommands = new LinkedHashMap<>();
 
@@ -435,7 +462,63 @@ public final class PolyglotCompiler {
                 ? Optional.empty()
                 : yamlStep.operationSelection();
 
-            if ("query".equals(kind) || "command".equals(kind)) {
+            if ("expression".equals(kind)) {
+                Map<String, Object> exprMap = yamlStep != null && yamlStep.inlineExpression().isPresent()
+                    ? org.pipelineframework.config.expression.PureExprCanonicalizer.toMap(
+                        yamlStep.inlineExpression().orElseThrow())
+                    : Map.of();
+                compiledSteps.add(new CompiledStep(
+                    i, step.name(), stepId, handlerKey, kind, cardinality,
+                    StepHost.ENGINE, Optional.empty(),
+                    step.inputTypeName(), inFp, step.outputTypeName(), outFp,
+                    Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(),
+                    Optional.of(exprMap), Optional.empty()));
+            } else if ("parallel".equals(kind)) {
+                var parContract = yamlStep != null && yamlStep.parallel().isPresent()
+                    ? yamlStep.parallel().orElseThrow()
+                    : step.parallel().orElseThrow(() -> new IllegalArgumentException(
+                        "Parallel step '" + step.name() + "' is missing its parallel fork-join contract"));
+                for (var arm : parContract.arms()) {
+                    for (Map<String, Object> armStep : arm.steps()) {
+                        String armStepName = String.valueOf(armStep.get("name"));
+                        String armKind = String.valueOf(armStep.getOrDefault("kind", "internal")).trim().toLowerCase(Locale.ROOT);
+                        String armIn = String.valueOf(armStep.get("input"));
+                        String armOut = String.valueOf(armStep.get("output"));
+                        if ("query".equals(armKind)) {
+                            String using = armStep.get("using") instanceof String s ? s.trim() : "";
+                            String opId = armStep.get("operation") instanceof String s ? s.trim() : "";
+                            int opVer = armStep.get("operationVersion") instanceof Number n ? n.intValue() : 1;
+                            PipelineYamlConnectorBinding binding = connectors.get(using);
+                            if (binding != null && POLYGLOT_CONNECTOR_PROVIDER.equals(binding.provider())) {
+                                String opHandlerKey = toCamelCase(opId.replace('.', ' '));
+                                String dispatchPath = CONNECTOR_QUERY_PREFIX + opId;
+                                polyglotQueries.putIfAbsent(opId, new CompiledConnectorOperation(
+                                    opId, opHandlerKey, opVer, binding.name(),
+                                    armIn, armOut, false, Optional.empty(),
+                                    dispatchPath, Optional.empty()));
+                            }
+                        } else if ("internal".equals(armKind)) {
+                            String armStepId = toKebabCase(armStepName);
+                            String armHandlerKey = toCamelCase(armStepName);
+                            if (usedStepIds.add(armStepId) && usedHandlerKeys.add(armHandlerKey)) {
+                                armForeignSteps.add(new CompiledStep(
+                                    i, armStepName, armStepId, armHandlerKey, "internal", "ONE_TO_ONE",
+                                    StepHost.FOREIGN_FUNCTION, Optional.of(FUNCTION_PATH_PREFIX + armStepId),
+                                    armIn, requireFingerprint(fingerprints, armIn),
+                                    armOut, requireFingerprint(fingerprints, armOut),
+                                    Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty()));
+                            }
+                        }
+                    }
+                }
+                compiledSteps.add(new CompiledStep(
+                    i, step.name(), stepId, handlerKey, kind, cardinality,
+                    StepHost.ENGINE, Optional.empty(),
+                    step.inputTypeName(), inFp, step.outputTypeName(), outFp,
+                    Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(),
+                    Optional.empty(),
+                    Optional.of(org.pipelineframework.config.parallel.ParallelContractCodec.toMap(parContract))));
+            } else if ("query".equals(kind) || "command".equals(kind)) {
                 if (opSel.isPresent()) {
                     PipelineYamlOperationSelection sel = opSel.orElseThrow();
                     PipelineYamlConnectorBinding binding = connectors.get(sel.using());
@@ -521,6 +604,7 @@ public final class PolyglotCompiler {
             template.typeModel(),
             fingerprints,
             List.copyOf(compiledSteps),
+            List.copyOf(armForeignSteps),
             List.copyOf(polyglotQueries.values()),
             List.copyOf(polyglotCommands.values()));
     }
@@ -555,6 +639,8 @@ public final class PolyglotCompiler {
             step.connectorProvider().ifPresent(v -> item.put("connectorProvider", v));
             step.connectorOperation().ifPresent(v -> item.put("connectorOperation", v));
             step.connectorOperationVersion().ifPresent(v -> item.put("connectorOperationVersion", v));
+            step.inlineExpression().ifPresent(v -> item.put("inlineExpression", v));
+            step.parallel().ifPresent(v -> item.put("parallel", v));
             stepsJson.add(item);
         }
         root.put("steps", stepsJson);

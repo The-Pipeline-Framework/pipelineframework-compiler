@@ -182,6 +182,44 @@ class StepArtifactGenerationService {
                         v3GeneratedDomainTypes, canonicalTypeModel));
                     roleMetadataGenerator.recordClassWithRole(dynamicOperationClientClassName, clientRole.name());
                 }
+                case EXPRESSION_STEP -> {
+                    DeploymentRole clientRole = resolveClientRole(model.deploymentRole());
+                    var expressionRenderer = new org.pipelineframework.processor.renderer.PureExpressionStepRenderer();
+                    expressionRenderer.render(model, org.pipelineframework.processor.renderer.Jsr269GenerationContext.create(
+                        ctx.getProcessingEnv(),
+                        pathResolver.resolveRoleOutputDir(ctx, clientRole),
+                        clientRole,
+                        enabledAspects,
+                        cacheKeyGenerator,
+                        descriptorSet,
+                        stepTransport,
+                        template == null ? null : template.basePackage(),
+                        stepIndex,
+                        v3GeneratedDomainTypes,
+                        canonicalTypeModel));
+                    roleMetadataGenerator.recordClassWithRole(
+                        org.pipelineframework.processor.renderer.PureExpressionStepRenderer.classNameFor(model).canonicalName(),
+                        clientRole.name());
+                }
+                case PARALLEL_JOIN_STEP -> {
+                    DeploymentRole clientRole = resolveClientRole(model.deploymentRole());
+                    var parallelRenderer = new org.pipelineframework.processor.renderer.ParallelJoinStepRenderer();
+                    parallelRenderer.render(model, org.pipelineframework.processor.renderer.Jsr269GenerationContext.create(
+                        ctx.getProcessingEnv(),
+                        pathResolver.resolveRoleOutputDir(ctx, clientRole),
+                        clientRole,
+                        enabledAspects,
+                        cacheKeyGenerator,
+                        descriptorSet,
+                        stepTransport,
+                        template == null ? null : template.basePackage(),
+                        stepIndex,
+                        v3GeneratedDomainTypes,
+                        canonicalTypeModel));
+                    roleMetadataGenerator.recordClassWithRole(
+                        org.pipelineframework.processor.renderer.ParallelJoinStepRenderer.classNameFor(model).canonicalName(),
+                        clientRole.name());
+                }
                 case GRPC_SERVICE -> {
                     if (model.deploymentRole() == DeploymentRole.PLUGIN_SERVER
                         && !generationPolicy.allowPluginServerArtifacts(ctx)) {

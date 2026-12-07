@@ -22,6 +22,7 @@ import javax.lang.model.util.Elements;
 import org.pipelineframework.config.template.PipelineTemplateConfig;
 import org.pipelineframework.config.template.PipelineTemplateDialect;
 import org.pipelineframework.config.template.RepresentationMapping;
+import org.pipelineframework.processor.AspectExpansionProcessor;
 import org.pipelineframework.processor.PipelineCompilationContext;
 import org.pipelineframework.processor.ir.AspectPosition;
 import org.pipelineframework.processor.ir.AspectScope;
@@ -247,8 +248,14 @@ final class StatelessPersistenceEntityValidator {
         if (targetSteps.isEmpty() || serviceName == null) {
             return false;
         }
+        String normalizedService = AspectExpansionProcessor.normalizeStepToken(serviceName);
         for (String target : targetSteps) {
             if (target.equals(serviceName) || (target + "Service").equals(serviceName)) {
+                return true;
+            }
+            String normalizedTarget = AspectExpansionProcessor.normalizeStepToken(target);
+            if (!normalizedService.isBlank() && !normalizedTarget.isBlank()
+                && normalizedService.equalsIgnoreCase(normalizedTarget)) {
                 return true;
             }
         }

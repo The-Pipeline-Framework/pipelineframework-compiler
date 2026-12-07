@@ -162,7 +162,7 @@ public class PipelineStepProcessor extends AbstractProcessingTool {
         }
     }
 
-    private boolean hasPipelineConfigSignal() {
+    boolean hasPipelineConfigSignal() {
         String configuredPath = processingEnv.getOptions().get("pipeline.config");
         if (configuredPath != null && !configuredPath.isBlank()) {
             Path configured = Path.of(configuredPath.trim());
@@ -174,24 +174,38 @@ public class PipelineStepProcessor extends AbstractProcessingTool {
             return false;
         }
 
-        String baseDir = processingEnv.getOptions().get("pipeline.moduleDir");
-        if (baseDir == null || baseDir.isBlank()) {
-            baseDir = processingEnv.getOptions().get("pipeline.generatedSourcesDir");
+        Path basePath = null;
+        String moduleDir = processingEnv.getOptions().get("pipeline.moduleDir");
+        if (moduleDir != null && !moduleDir.isBlank()) {
+            basePath = Path.of(moduleDir);
+        } else {
+            String generatedSourcesDir = processingEnv.getOptions().get("pipeline.generatedSourcesDir");
+            if (generatedSourcesDir == null || generatedSourcesDir.isBlank()) {
+                generatedSourcesDir = processingEnv.getOptions().get("pipeline.generatedSourcesRoot");
+            }
+            if (generatedSourcesDir != null && !generatedSourcesDir.isBlank()) {
+                Path candidate = Path.of(generatedSourcesDir);
+                for (int i = 0; i < 3 && candidate != null; i++) {
+                    candidate = candidate.getParent();
+                }
+                basePath = candidate;
+            }
         }
-        if (baseDir == null || baseDir.isBlank()) {
-            baseDir = processingEnv.getOptions().get("project.basedir");
-        }
-        if (baseDir == null || baseDir.isBlank()) {
-            baseDir = System.getProperty("maven.multiModuleProjectDirectory");
-        }
-        if (baseDir == null || baseDir.isBlank()) {
-            return false;
+        if (basePath == null) {
+            String baseDir = processingEnv.getOptions().get("project.basedir");
+            if (baseDir == null || baseDir.isBlank()) {
+                baseDir = System.getProperty("maven.multiModuleProjectDirectory");
+            }
+            if (baseDir == null || baseDir.isBlank()) {
+                return false;
+            }
+            basePath = Path.of(baseDir);
         }
 
-        Path basePath = Path.of(baseDir);
-        if (Files.exists(basePath.resolve("pipeline.yaml"))) {
+        if (Files.exists(basePath.resolve("pipeline.tpl")) || Files.exists(basePath.resolve("pipeline.yaml"))) {
             return true;
         }
-        return Files.exists(basePath.resolve(Path.of("src", "main", "resources", "pipeline.yaml")));
+        return Files.exists(basePath.resolve(Path.of("src", "main", "resources", "pipeline.tpl")))
+            || Files.exists(basePath.resolve(Path.of("src", "main", "resources", "pipeline.yaml")));
     }
 }

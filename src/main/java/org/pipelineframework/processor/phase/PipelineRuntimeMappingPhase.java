@@ -77,6 +77,9 @@ public class PipelineRuntimeMappingPhase implements PipelineCompilationPhase {
             return;
         }
 
+        org.pipelineframework.processor.mapping.ParallelJoinPlacementValidator.validate(
+            ctx.getStepModels(), mapping, resolution);
+
         int originalCount = ctx.getStepModels().size();
         List<PipelineStepModel> filtered = ctx.getStepModels().stream()
             .filter(model -> shouldInclude(model, moduleName, resolution))

@@ -476,11 +476,47 @@ class StatelessPersistenceEntityValidatorTest {
         return runValidatorOnSources(entitySimpleName, Map.of(entitySimpleName, entitySource), providerClassOption, null);
     }
 
+    @Test
+    void validatesStepScopedPersistenceTargetsUsingNormalizedTokens() throws Exception {
+        String source = """
+            package com.example.entity;
+            import jakarta.persistence.Entity;
+            import jakarta.persistence.OneToMany;
+            import java.util.List;
+            @Entity
+            public class OrderWithLines {
+                @OneToMany
+                public List<String> lines;
+            }
+            """;
+        for (String target : List.of("Process_Payment", "Process Payment", "Payment")) {
+            List<String> errors = runValidatorOnSources(
+                "OrderWithLines",
+                Map.of("OrderWithLines", source),
+                null,
+                null,
+                List.of(target));
+            assertTrue(
+                errors.stream().anyMatch(msg -> msg.contains("@OneToMany")),
+                () -> "Expected @OneToMany diagnostic for targetSteps=[" + target + "], got: " + errors);
+        }
+    }
+
     private List<String> runValidatorOnSources(
         String rootEntitySimpleName,
         Map<String, String> entitySources,
         String providerClassOption,
         String aspectProviderClass
+    ) throws Exception {
+        return runValidatorOnSources(rootEntitySimpleName, entitySources, providerClassOption, aspectProviderClass, null);
+    }
+
+    private List<String> runValidatorOnSources(
+        String rootEntitySimpleName,
+        Map<String, String> entitySources,
+        String providerClassOption,
+        String aspectProviderClass,
+        List<String> targetSteps
     ) throws Exception {
         Path caseDir = Files.createTempDirectory(tempDir, "case-" + rootEntitySimpleName + "-");
         Path jpaDir = caseDir.resolve("jakarta/persistence");
@@ -530,7 +566,7 @@ class StatelessPersistenceEntityValidatorTest {
 
         List<String> capturedErrors = new ArrayList<>();
         CaptureProcessor processor = new CaptureProcessor(
-            rootEntitySimpleName, providerClassOption, aspectProviderClass, capturedErrors);
+            rootEntitySimpleName, providerClassOption, aspectProviderClass, targetSteps, capturedErrors);
 
         var compiler = ToolProvider.getSystemJavaCompiler();
         var diagnostics = new DiagnosticCollector<JavaFileObject>();
@@ -552,6 +588,7 @@ class StatelessPersistenceEntityValidatorTest {
         private final String entitySimpleName;
         private final String providerClassOption;
         private final String aspectProviderClass;
+        private final List<String> targetSteps;
         private final List<String> errors;
         private boolean ran;
 
@@ -559,11 +596,13 @@ class StatelessPersistenceEntityValidatorTest {
             String entitySimpleName,
             String providerClassOption,
             String aspectProviderClass,
+            List<String> targetSteps,
             List<String> errors
         ) {
             this.entitySimpleName = entitySimpleName;
             this.providerClassOption = providerClassOption;
             this.aspectProviderClass = aspectProviderClass;
+            this.targetSteps = targetSteps;
             this.errors = errors;
         }
 
@@ -587,14 +626,17 @@ class StatelessPersistenceEntityValidatorTest {
                     ? Map.of()
                     : Map.of("persistence.provider.class", providerClassOption)));
 
-            Map<String, Object> aspectConfig = aspectProviderClass == null
-                ? Map.of("pluginImplementationClass", "org.pipelineframework.plugin.persistence.PersistenceService")
-                : Map.of(
-                    "pluginImplementationClass", "org.pipelineframework.plugin.persistence.PersistenceService",
-                    "providerClass", aspectProviderClass);
+            Map<String, Object> aspectConfig = new java.util.LinkedHashMap<>();
+            aspectConfig.put("pluginImplementationClass", "org.pipelineframework.plugin.persistence.PersistenceService");
+            if (aspectProviderClass != null) {
+                aspectConfig.put("providerClass", aspectProviderClass);
+            }
+            if (targetSteps != null) {
+                aspectConfig.put("targetSteps", targetSteps);
+            }
             PipelineAspectModel persistenceAspect = new PipelineAspectModel(
                 "persistence",
-                AspectScope.GLOBAL,
+                targetSteps == null ? AspectScope.GLOBAL : AspectScope.STEPS,
                 AspectPosition.AFTER_STEP,
                 0,
                 aspectConfig);

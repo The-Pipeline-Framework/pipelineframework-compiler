@@ -126,6 +126,9 @@ public final class PipelineJavaDomainGenerator {
     }
 
     private static String stateFileName(String configFileName) {
+        if (configFileName.endsWith(".tpl")) {
+            return configFileName.substring(0, configFileName.length() - ".tpl".length()) + ".idl.json";
+        }
         if (configFileName.endsWith(".yaml")) {
             return configFileName.substring(0, configFileName.length() - ".yaml".length()) + ".idl.json";
         }

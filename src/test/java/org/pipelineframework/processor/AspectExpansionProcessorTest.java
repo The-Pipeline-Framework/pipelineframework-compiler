@@ -415,6 +415,33 @@ class AspectExpansionProcessorTest {
         return new ResolvedStep(model, binding, null);
     }
 
+    @Test
+    void matchesSeparatorContainingProcessTargetsAgainstGeneratedAndAuthoredServices() {
+        ResolvedStep underscored = resolvedStepWithoutBinding("ProcessProcessFooService");
+        ResolvedStep spaced = resolvedStepWithoutBinding("ProcessBarService");
+        ResolvedStep decoy = resolvedStepWithoutBinding("ProcessOtherService");
+
+        Map<String, Object> underscoreConfig = aspectConfig("org.pipelineframework.plugin.persistence.PersistenceService");
+        underscoreConfig.put("targetSteps", List.of("Process_Foo"));
+        List<ResolvedStep> expandedUnderscore = new AspectExpansionProcessor().expandAspects(
+            List.of(underscored, decoy),
+            List.of(new PipelineAspectModel("persistence", AspectScope.STEPS, AspectPosition.AFTER_STEP, 0, underscoreConfig)));
+        assertEquals(3, expandedUnderscore.size());
+        assertEquals("ProcessProcessFooService", expandedUnderscore.get(0).model().serviceName());
+        assertTrue(expandedUnderscore.get(1).model().sideEffect());
+        assertEquals("ProcessOtherService", expandedUnderscore.get(2).model().serviceName());
+
+        Map<String, Object> spacedConfig = aspectConfig("org.pipelineframework.plugin.persistence.PersistenceService");
+        spacedConfig.put("targetSteps", List.of("Process Bar"));
+        List<ResolvedStep> expandedSpaced = new AspectExpansionProcessor().expandAspects(
+            List.of(spaced, decoy),
+            List.of(new PipelineAspectModel("persistence", AspectScope.STEPS, AspectPosition.AFTER_STEP, 0, spacedConfig)));
+        assertEquals(3, expandedSpaced.size());
+        assertEquals("ProcessBarService", expandedSpaced.get(0).model().serviceName());
+        assertTrue(expandedSpaced.get(1).model().sideEffect());
+        assertEquals("ProcessOtherService", expandedSpaced.get(2).model().serviceName());
+    }
+
     private static Map<String, Object> aspectConfig(String pluginImplementationClass) {
         Map<String, Object> config = new HashMap<>();
         config.put("pluginImplementationClass", pluginImplementationClass);
