@@ -130,6 +130,26 @@ class PipelineStepProcessorHostTest {
         verify(messager).printMessage(eq(Diagnostic.Kind.NOTE), eq("Cause: IOException: bad type"));
     }
 
+    @Test
+    void detectsRootPipelineTplAndYamlByAscendingFromGeneratedSourcesDir() throws Exception {
+        for (String filename : java.util.List.of("pipeline.tpl", "pipeline.yaml")) {
+            Path moduleRoot = Files.createDirectories(tempDir.resolve("mod-" + filename.replace('.', '-')));
+            Path generatedSourcesDir = Files.createDirectories(
+                moduleRoot.resolve("target").resolve("generated-sources").resolve("pipeline"));
+            Files.writeString(moduleRoot.resolve(filename), "appName: test\n");
+
+            PipelineCompilationPhase phase = mock(PipelineCompilationPhase.class);
+            PipelineStepProcessor processor = new PipelineStepProcessor(new PipelineCompiler(java.util.List.of(phase)));
+            ProcessingEnvironment processingEnv = mock(ProcessingEnvironment.class);
+            when(processingEnv.getOptions()).thenReturn(Map.of("pipeline.generatedSourcesDir", generatedSourcesDir.toString()));
+            when(processingEnv.getMessager()).thenReturn(mock(Messager.class));
+            processor.init(processingEnv);
+
+            processor.process(Set.<TypeElement>of(), emptyRound());
+            verify(phase, times(1)).execute(org.mockito.ArgumentMatchers.any());
+        }
+    }
+
     private ProcessingEnvironment processingEnvironmentWithYaml() throws IOException {
         Path pipelineConfig = tempDir.resolve("pipeline.yaml");
         Files.writeString(pipelineConfig, "appName: test\nbasePackage: com.example\nsteps: []\n");

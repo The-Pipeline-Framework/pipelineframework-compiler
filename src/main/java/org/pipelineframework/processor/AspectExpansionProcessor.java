@@ -375,6 +375,6 @@ public class AspectExpansionProcessor {
         }
         simple = simple.replaceAll("(Service|GrpcClientStep|RestClientStep|LocalClientStep)(_Subclass)?$", "");
         simple = simple.replaceAll("[^A-Za-z0-9]", "");
-        return simple.replaceFirst("^Process(?=[A-Z0-9])", "");
+        return simple.replaceFirst("^(?:Process(?=[A-Z0-9]))+", "");
     }
 }
