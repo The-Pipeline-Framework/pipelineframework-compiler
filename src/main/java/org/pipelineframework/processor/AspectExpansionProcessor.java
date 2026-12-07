@@ -364,7 +364,7 @@ public class AspectExpansionProcessor {
         return builder.toString();
     }
 
-    private String normalizeStepToken(String value) {
+    public static String normalizeStepToken(String value) {
         if (value == null || value.isBlank()) {
             return "";
         }
