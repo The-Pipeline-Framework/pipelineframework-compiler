@@ -55,7 +55,7 @@ class PipelineJavaDomainGeneratorTest {
   }
 
   @Test
-  void usesProtocMapAccessorsForFieldsWithUnderscoresAndDigits() throws Exception {
+  void usesProtocMapAccessorsForFieldsWithUnderscoresDigitsAndReservedNames() throws Exception {
     Path configPath = tempDir.resolve("pipeline.tpl");
     Files.writeString(configPath, """
         module com.example
@@ -63,6 +63,7 @@ class PipelineJavaDomainGeneratorTest {
 
         record Request
           partner_s3attributes: map<string, string>
+          serialized_size: map<string, string>
 
         pipeline of Request: main
           process Request
@@ -74,6 +75,8 @@ class PipelineJavaDomainGeneratorTest {
         .findFirst().orElseThrow().content();
     assertTrue(adapters.contains("builder.putAllPartnerS3Attributes(value.partner_s3attributes())"));
     assertTrue(adapters.contains("value.getPartnerS3AttributesMap()"));
+    assertTrue(adapters.contains("builder.putAllSerializedSize_(value.serialized_size())"));
+    assertTrue(adapters.contains("value.getSerializedSize_Map()"));
   }
 
   private void copyFixture(String fixtureName, Path target) throws IOException {
