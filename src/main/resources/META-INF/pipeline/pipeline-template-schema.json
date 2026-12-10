@@ -2498,8 +2498,33 @@
       },
       "required": ["name", "input", "output", "operation"]
     },
+    "v3StringMapFieldType": {
+      "type": "string",
+      "pattern": "^map<\\s*string\\s*,\\s*string\\s*>$"
+    },
     "v3RecordField": {
       "oneOf": [
+        {
+          "type": "object",
+          "required": ["name", "type"],
+          "properties": {
+            "name": { "type": "string", "pattern": "^[^?]+$" },
+            "type": { "$ref": "#/$defs/v3StringMapFieldType" },
+            "presence": { "const": "required" },
+            "nullability": { "const": "non_null" }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "array",
+          "prefixItems": [
+            { "type": "string", "pattern": "^[^?]+$" },
+            { "$ref": "#/$defs/v3StringMapFieldType" }
+          ],
+          "minItems": 2,
+          "maxItems": 2,
+          "items": false
+        },
         {
           "type": "object",
           "required": ["name", "type"],
