@@ -53,6 +53,12 @@ final class SnapshotSqlValidator {
         if (ctx == null || ctx.getProcessingEnv() == null) {
             return;
         }
+        // Only validate persisted snapshot types in modules that host persistence adapters
+        // (dedicated plugin hosts or LOCAL monoliths). Client-only orchestrator modules emit
+        // remote stubs and may compile minimal domain stubs without persistence-plugin on classpath.
+        if (!ctx.isPluginHost() && !ctx.isTransportModeLocal()) {
+            return;
+        }
         List<PipelineAspectModel> persistenceAspects = findPersistenceAspects(ctx.getAspectModels());
         if (persistenceAspects.isEmpty()) {
             return;

@@ -246,6 +246,7 @@ class SnapshotSqlGeneratorAndValidatorTest {
                     PipelineCompilerDiagnostics diagnostics = mock(PipelineCompilerDiagnostics.class);
                     when(ctx.getProcessingEnv()).thenReturn(processingEnv);
                     when(ctx.getCompilerDiagnostics()).thenReturn(diagnostics);
+                    when(ctx.isPluginHost()).thenReturn(true);
                     org.mockito.Mockito.doAnswer(inv -> {
                         recordedErrors.add(inv.getArgument(0));
                         return null;
