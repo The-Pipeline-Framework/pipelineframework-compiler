@@ -41,7 +41,7 @@ class CanonicalOptionalPayloadReferenceTransportTest {
     @TempDir Path directory;
 
     @Test
-    void generatedMappersCompileAndRoundTripAbsentAndPresentPayloadReference() throws Exception {
+    void generatedMappersCompileAndRoundTripOptionalFieldsAndStringMap() throws Exception {
         Path sources = directory.resolve("sources");
         Path generated = directory.resolve("generated");
         Path classes = directory.resolve("classes");
@@ -51,10 +51,12 @@ class CanonicalOptionalPayloadReferenceTransportTest {
             package example.domain;
             public record InputFile(String id,
                 org.pipelineframework.type.CanonicalFieldValue<org.pipelineframework.repository.PayloadReference> contentRef,
-                org.pipelineframework.type.CanonicalFieldValue<Boolean> retry) { }
+                org.pipelineframework.type.CanonicalFieldValue<Boolean> retry,
+                java.util.Map<String, String> partner_s3attributes) { }
             """);
         source(sources, "example/grpc/PipelineTypes.java", """
             package example.grpc;
+            import java.util.Map;
             public final class PipelineTypes {
                 public static final class PayloadReference {
                     private final byte[] bytes;
@@ -69,25 +71,34 @@ class CanonicalOptionalPayloadReferenceTransportTest {
                     private final String id;
                     private final PayloadReference contentRef;
                     private final Boolean retry;
-                    private InputFile(String id, PayloadReference contentRef, Boolean retry) {
+                    private final Map<String, String> attributes;
+                    private InputFile(String id, PayloadReference contentRef, Boolean retry,
+                        Map<String, String> attributes) {
                         this.id = id;
                         this.contentRef = contentRef;
                         this.retry = retry;
+                        this.attributes = Map.copyOf(attributes);
                     }
                     public String getId() { return id; }
                     public boolean hasContentRef() { return contentRef != null; }
                     public PayloadReference getContentRef() { return contentRef; }
                     public boolean hasRetry() { return retry != null; }
                     public boolean getRetry() { return Boolean.TRUE.equals(retry); }
+                    public Map<String, String> getPartnerS3AttributesMap() { return attributes; }
                     public static Builder newBuilder() { return new Builder(); }
                     public static final class Builder {
                         private String id;
                         private PayloadReference contentRef;
                         private Boolean retry;
+                        private Map<String, String> attributes = Map.of();
                         public Builder setId(String value) { id = value; return this; }
                         public Builder setContentRef(PayloadReference value) { contentRef = value; return this; }
                         public Builder setRetry(boolean value) { retry = value; return this; }
-                        public InputFile build() { return new InputFile(id, contentRef, retry); }
+                        public Builder putAllPartnerS3Attributes(Map<String, String> value) {
+                            attributes = Map.copyOf(value);
+                            return this;
+                        }
+                        public InputFile build() { return new InputFile(id, contentRef, retry, attributes); }
                     }
                 }
             }
@@ -114,10 +125,13 @@ class CanonicalOptionalPayloadReferenceTransportTest {
         var retry = new PipelineTemplateTypeDefinition.Field("retry",
             new PipelineTemplateTypeReference.Scalar("bool"), false,
             PipelineFieldPresence.OPTIONAL, PipelineFieldNullability.NON_NULL);
+        var stringType = new PipelineTemplateTypeReference.Scalar("string");
+        var attributes = new PipelineTemplateTypeDefinition.Field("partner_s3attributes",
+            new PipelineTemplateTypeReference.MapType(stringType, stringType));
         var model = new PipelineTemplateTypeModel(Map.of("InputFile",
             new PipelineTemplateTypeDefinition.RecordType("InputFile", List.of(
                 new PipelineTemplateTypeDefinition.Field("id", new PipelineTemplateTypeReference.Scalar("string")),
-                field, retry))));
+                field, retry, attributes))));
         var binding = new AtomicReference<CanonicalTransportTypeBinding>();
         var compiler = ToolProvider.getSystemJavaCompiler();
         var diagnostics = new DiagnosticCollector<JavaFileObject>();
@@ -173,10 +187,11 @@ class CanonicalOptionalPayloadReferenceTransportTest {
             var reference = new PayloadReference("test", "bucket", "object.csv", "text/csv", null,
                 null, 7L, null, Map.of(), Optional.empty());
             var json = JsonMapper.builder().build();
+            var map = Map.of("region", "eu-west-1");
             for (Boolean retryValue : new Boolean[] { null, Boolean.TRUE, Boolean.FALSE }) {
                 PayloadReference value = retryValue == null ? null : reference;
-                Object external = dto.getConstructor(String.class, Optional.class, Optional.class)
-                    .newInstance("file", Optional.ofNullable(value), Optional.ofNullable(retryValue));
+                Object external = dto.getConstructor(String.class, Optional.class, Optional.class, Map.class)
+                    .newInstance("file", Optional.ofNullable(value), Optional.ofNullable(retryValue), map);
                 Object restored = rest.getClass().getMethod("fromExternal", dto).invoke(rest, external);
                 CanonicalFieldValue<?> fieldValue = (CanonicalFieldValue<?>) domain.getMethod("contentRef").invoke(restored);
                 assertEquals(value == null, fieldValue.isAbsent());
@@ -193,6 +208,7 @@ class CanonicalOptionalPayloadReferenceTransportTest {
                 Object decodedJson = json.readValue(encodedJson, dto);
                 assertEquals(Optional.ofNullable(value), dto.getMethod("contentRef").invoke(decodedJson));
                 assertEquals(Optional.ofNullable(retryValue), dto.getMethod("retry").invoke(decodedJson));
+                assertEquals(map, dto.getMethod("partner_s3attributes").invoke(decodedJson));
 
                 Object encoded = grpc.getMethod("toProto", domain).invoke(null, restored);
                 assertEquals(value != null, proto.getMethod("hasContentRef").invoke(encoded));
@@ -204,9 +220,10 @@ class CanonicalOptionalPayloadReferenceTransportTest {
                 CanonicalFieldValue<?> decodedRetry = (CanonicalFieldValue<?>) domain.getMethod("retry").invoke(decoded);
                 assertEquals(value == null, decodedRetry.isAbsent());
                 assertEquals(Optional.ofNullable(retryValue), decodedRetry.asOptional());
+                assertEquals(map, domain.getMethod("partner_s3attributes").invoke(decoded));
             }
             assertThrows(DatabindException.class,
-                () -> json.readValue("{\"id\":\"file\",\"contentRef\":null}", dto));
+                () -> json.readValue("{\"id\":\"file\",\"contentRef\":null,\"partner_s3attributes\":{}}", dto));
             assertFalse(Files.readString(generated.resolve("example/dto/InputFileDto.java"))
                 .contains("CanonicalFieldValue"), "REST DTO keeps its simple wire type");
         }

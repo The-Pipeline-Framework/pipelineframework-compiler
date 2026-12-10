@@ -278,7 +278,8 @@ final class PipelineJavaDomainRenderer {
             PipelineIdlSnapshot.TypeFieldSnapshot fieldState = requiredFieldState(record.name(), field.name(), state);
             String accessor = "value." + field.name() + "()";
             if (field.type() instanceof PipelineTemplateTypeReference.MapType) {
-                builder.append("        builder.putAll").append(javaSetter(fieldState.protoName())).append('(')
+                builder.append("        builder.putAll")
+                    .append(PipelineJavaProtoFieldNames.accessorSuffix(fieldState.protoName())).append('(')
                     .append(accessor).append(");\n");
             } else if (field.repeated()) {
                 builder.append("        builder.addAll").append(javaSetter(fieldState.protoName())).append('(')
@@ -317,7 +318,8 @@ final class PipelineJavaDomainRenderer {
             PipelineIdlSnapshot.TypeFieldSnapshot fieldState = requiredFieldState(record.name(), field.name(), state);
             String setter = javaSetter(fieldState.protoName());
             if (field.type() instanceof PipelineTemplateTypeReference.MapType) {
-                builder.append("            value.get").append(setter).append("Map()")
+                builder.append("            value.get")
+                    .append(PipelineJavaProtoFieldNames.accessorSuffix(fieldState.protoName())).append("Map()")
                     .append(i + 1 == record.fields().size() ? "\n" : ",\n");
             } else if (field.repeated()) {
                 builder.append("            value.get").append(setter)

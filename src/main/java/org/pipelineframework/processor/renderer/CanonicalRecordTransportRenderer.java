@@ -20,7 +20,9 @@ import org.pipelineframework.config.template.PipelineTemplateJavaScalarTypes;
 import org.pipelineframework.config.template.PipelineTemplateTypeDefinition;
 import org.pipelineframework.config.template.PipelineTemplateTypeModel;
 import org.pipelineframework.config.template.PipelineTemplateTypeReference;
+import org.pipelineframework.config.template.PipelineIdlStateResolver;
 import org.pipelineframework.processor.ir.TypeMapping;
+import org.pipelineframework.proto.PipelineJavaProtoFieldNames;
 import org.pipelineframework.proto.PipelineJavaProtoScalarExpressions;
 
 /** Emits typed REST and protobuf adapters for normalized v3 record bindings. */
@@ -266,7 +268,7 @@ final class CanonicalRecordTransportRenderer {
 
     private String fromGrpc(BoundField field, Map<String, CanonicalTransportTypeBinding> nested) {
         if (field.definition().type() instanceof PipelineTemplateTypeReference.MapType) {
-            return "value.get" + capitalized(field.definition().name()) + "Map()";
+            return "value.get" + grpcMapAccessorSuffix(field) + "Map()";
         }
         String value = "value.get" + capitalized(field.definition().name())
             + (field.definition().repeated() ? "List()" : "()");
@@ -415,9 +417,14 @@ final class CanonicalRecordTransportRenderer {
 
     private String grpcSetter(BoundField field) {
         if (field.definition().type() instanceof PipelineTemplateTypeReference.MapType) {
-            return "putAll" + capitalized(field.definition().name());
+            return "putAll" + grpcMapAccessorSuffix(field);
         }
         return (field.definition().repeated() ? "addAll" : "set") + capitalized(field.definition().name());
+    }
+
+    private String grpcMapAccessorSuffix(BoundField field) {
+        return PipelineJavaProtoFieldNames.accessorSuffix(
+            PipelineIdlStateResolver.toProtoFieldName(field.definition().name()));
     }
 
     private String fromProtoScalar(String scalar, String expression) {
