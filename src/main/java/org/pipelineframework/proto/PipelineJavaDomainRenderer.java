@@ -156,6 +156,10 @@ final class PipelineJavaDomainRenderer {
                 builder.append("        java.util.Objects.requireNonNull(").append(field.name()).append(", \"")
                     .append(javaStringLiteral(record.name() + "." + field.name() + " must not be null"))
                     .append("\");\n");
+                if (field.type() instanceof PipelineTemplateTypeReference.MapType) {
+                    builder.append("        ").append(field.name()).append(" = java.util.Map.copyOf(")
+                        .append(field.name()).append(");\n");
+                }
                 if (usesSemanticCarrier(field)) {
                     if (field.presence() == PipelineFieldPresence.REQUIRED) {
                         builder.append("        if (").append(field.name()).append(".isAbsent()) { throw new IllegalArgumentException(\"")
@@ -214,8 +218,13 @@ final class PipelineJavaDomainRenderer {
             .append("    String discriminator();\n\n");
         for (PipelineTemplateTypeDefinition.Variant variant : variants) {
             String javaType = javaVariantTypeName(variant.discriminator());
+            String javaPayload = resolveJavaType(variant.payload(), plan.typeModel());
+            if (plan.typeModel().resolveAliases(variant.payload()) instanceof PipelineTemplateTypeReference.Named named
+                && variants.stream().anyMatch(other -> javaVariantTypeName(other.discriminator()).equals(named.name()))) {
+                javaPayload = domainPackage + "." + javaPayload;
+            }
             builder.append("    record ").append(javaType).append('(')
-                .append(resolveJavaType(variant.payload(), plan.typeModel())).append(" value) implements ")
+                .append(javaPayload).append(" value) implements ")
                 .append(union.name()).append(" {\n")
                 .append("        @Override public String discriminator() { return \"")
                 .append(javaStringLiteral(variant.discriminator())).append("\"; }\n")
@@ -268,7 +277,10 @@ final class PipelineJavaDomainRenderer {
         for (PipelineTemplateTypeDefinition.Field field : record.fields()) {
             PipelineIdlSnapshot.TypeFieldSnapshot fieldState = requiredFieldState(record.name(), field.name(), state);
             String accessor = "value." + field.name() + "()";
-            if (field.repeated()) {
+            if (field.type() instanceof PipelineTemplateTypeReference.MapType) {
+                builder.append("        builder.putAll").append(javaSetter(fieldState.protoName())).append('(')
+                    .append(accessor).append(");\n");
+            } else if (field.repeated()) {
                 builder.append("        builder.addAll").append(javaSetter(fieldState.protoName())).append('(')
                     .append(accessor).append(".stream().map(item -> ")
                     .append(toProtoExpression(field.type(), "item", plan.typeModel())).append(").toList());\n");
@@ -304,7 +316,10 @@ final class PipelineJavaDomainRenderer {
             PipelineTemplateTypeDefinition.Field field = record.fields().get(i);
             PipelineIdlSnapshot.TypeFieldSnapshot fieldState = requiredFieldState(record.name(), field.name(), state);
             String setter = javaSetter(fieldState.protoName());
-            if (field.repeated()) {
+            if (field.type() instanceof PipelineTemplateTypeReference.MapType) {
+                builder.append("            value.get").append(setter).append("Map()")
+                    .append(i + 1 == record.fields().size() ? "\n" : ",\n");
+            } else if (field.repeated()) {
                 builder.append("            value.get").append(setter)
                     .append("List().stream().map(item -> ")
                     .append(fromProtoExpression(field.type(), "item", plan.typeModel())).append(").toList()")
@@ -661,6 +676,10 @@ final class PipelineJavaDomainRenderer {
         if (resolved instanceof PipelineTemplateTypeReference.Named named) {
             return named.name();
         }
+        if (resolved instanceof PipelineTemplateTypeReference.MapType map) {
+            return "java.util.Map<" + resolveJavaType(map.keyType(), model) + ", "
+                + resolveJavaType(map.valueType(), model) + ">";
+        }
         if (!(resolved instanceof PipelineTemplateTypeReference.Scalar scalar)) {
             throw new IllegalStateException("Version 3 Java domain target does not support generic or map type references.");
         }
@@ -699,10 +718,7 @@ final class PipelineJavaDomainRenderer {
     }
 
     private String javaVariantTypeName(String discriminator) {
-        if (discriminator == null || discriminator.isBlank()) {
-            throw new IllegalStateException("Version 3 union variant discriminator must not be null or blank.");
-        }
-        return Character.toUpperCase(discriminator.charAt(0)) + discriminator.substring(1);
+        return org.pipelineframework.processor.phase.NamingPolicy.canonicalUnionVariantClass(discriminator);
     }
 
     private String javaStringLiteral(String value) {

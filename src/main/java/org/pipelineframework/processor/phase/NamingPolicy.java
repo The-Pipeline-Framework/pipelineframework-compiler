@@ -11,6 +11,14 @@ public final class NamingPolicy {
     private NamingPolicy() {
     }
 
+    /** Returns the nested Java record name for a canonical union discriminator. */
+    public static String canonicalUnionVariantClass(String discriminator) {
+        if (discriminator == null || discriminator.isBlank()) {
+            throw new IllegalArgumentException("Canonical union discriminator must not be null or blank.");
+        }
+        return Character.toUpperCase(discriminator.charAt(0)) + discriminator.substring(1);
+    }
+
     /**
      * Converts input to PascalCase.
      *

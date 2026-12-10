@@ -143,13 +143,18 @@ final class CanonicalUnionRestRenderer {
         if (!context.compilerServices().available()) {
             throw new IllegalStateException("REST union transport requires Java source discovery");
         }
-        String wrapperName = binding.javaType().canonicalName() + "." + variantClass(discriminator);
-        TypeElement wrapper = context.compilerServices().elements().getTypeElement(wrapperName);
-        if (wrapper == null || wrapper.getKind() != ElementKind.RECORD || wrapper.getRecordComponents().size() != 1
-            || !wrapper.getRecordComponents().getFirst().getSimpleName().contentEquals("value")) {
-            throw new IllegalStateException("REST union variant '" + wrapperName
-                + "' requires a record wrapper with one value component");
-        }
+        String wrapperSimpleName = variantClass(discriminator);
+        String wrapperName = binding.javaType().canonicalName() + "." + wrapperSimpleName;
+        var union = context.compilerServices().elements().getTypeElement(binding.javaType().canonicalName());
+        TypeElement wrapper = java.util.Optional.ofNullable(union).stream()
+            .flatMap(element -> element.getEnclosedElements().stream())
+            .filter(member -> member.getKind() == ElementKind.RECORD && member.getSimpleName().contentEquals(wrapperSimpleName))
+            .map(TypeElement.class::cast)
+            .filter(record -> record.getRecordComponents().size() == 1
+                && record.getRecordComponents().getFirst().getSimpleName().contentEquals("value"))
+            .findFirst()
+            .orElseThrow(() -> new IllegalStateException("REST union variant '" + wrapperName
+                + "' requires a record wrapper with one value component"));
         TypeName type = TypeName.get(wrapper.getRecordComponents().getFirst().asType());
         if (!(type instanceof ClassName javaType)) {
             throw new IllegalStateException("REST union variant '" + wrapperName
@@ -164,7 +169,7 @@ final class CanonicalUnionRestRenderer {
     }
 
     private String variantClass(String discriminator) {
-        return Character.toUpperCase(discriminator.charAt(0)) + discriminator.substring(1);
+        return org.pipelineframework.processor.phase.NamingPolicy.canonicalUnionVariantClass(discriminator);
     }
 
     private String escaped(String value) {
