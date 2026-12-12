@@ -258,6 +258,40 @@ class SnapshotSqlGeneratorAndValidatorTest {
         assertTrue(errors.stream().anyMatch(msg -> msg.contains("has no readable record components or getter-backed properties")));
     }
 
+    @Test
+    void rejectsUnusableSnapshotIdPropertyInsteadOfFallingBackToId() throws Exception {
+        String source = """
+            package com.example.snap;
+
+            import java.io.IOException;
+            import java.util.UUID;
+            import org.pipelineframework.persistence.annotation.SnapshotId;
+
+            public class BadIdSnapshot {
+                private UUID id;
+                @SnapshotId
+                private String tenantId;
+
+                public UUID getId() {
+                    return id;
+                }
+
+                public String getTenantId() throws IOException {
+                    return tenantId;
+                }
+            }
+            """;
+
+        List<String> errors = runWithJavac(
+            Map.of("com/example/snap/BadIdSnapshot.java", source),
+            "com.example.snap.BadIdSnapshot",
+            tempDir.resolve("gen-badid"));
+
+        assertFalse(errors.isEmpty());
+        assertTrue(errors.stream().anyMatch(msg -> msg.contains("@SnapshotId") && msg.contains("tenantId")),
+            "Expected error naming unusable @SnapshotId field 'tenantId', got: " + errors);
+    }
+
     private List<String> runWithJavac(
         Map<String, String> sources,
         String targetFqcn,
@@ -360,23 +394,13 @@ class SnapshotSqlGeneratorAndValidatorTest {
     }
 
     private static List<Path> writeCompileCheckStubs(Path root) throws Exception {
+        // Keep only Quarkus/Jakarta annotation fixtures here; org.pipelineframework.persistence.sql.*
+        // contracts are resolved directly from the test-scoped pipelineframework-runtime-spi dependency.
         Map<String, String> stubs = Map.of(
             "jakarta/enterprise/context/ApplicationScoped.java",
             "package jakarta.enterprise.context; public @interface ApplicationScoped {}",
             "io/quarkus/arc/Unremovable.java",
-            "package io.quarkus.arc; public @interface Unremovable {}",
-            "org/pipelineframework/persistence/sql/SqlColumnType.java",
-            "package org.pipelineframework.persistence.sql; public enum SqlColumnType { UUID, VARCHAR, TEXT, BOOLEAN, SMALLINT, INTEGER, BIGINT, DOUBLE, DECIMAL, TIMESTAMP_TZ, TIMESTAMP, DATE, BYTEA, JSONB }",
-            "org/pipelineframework/persistence/sql/SqlColumnSpec.java",
-            "package org.pipelineframework.persistence.sql; public record SqlColumnSpec(String columnName, SqlColumnType sqlType, boolean primaryKey, boolean nullable, int length) {}",
-            "org/pipelineframework/persistence/sql/SqlTableSpec.java",
-            "package org.pipelineframework.persistence.sql; import java.util.List; public record SqlTableSpec(String tableName, List<SqlColumnSpec> columns) {}",
-            "org/pipelineframework/persistence/sql/SqlParameterSink.java",
-            "package org.pipelineframework.persistence.sql; public interface SqlParameterSink { void addValue(Object v, SqlColumnType t); void addNull(SqlColumnType t); default void addNullable(Object v, SqlColumnType t) { if (v == null) addNull(t); else addValue(v, t); } }",
-            "org/pipelineframework/persistence/sql/SnapshotSqlAdapter.java",
-            "package org.pipelineframework.persistence.sql; public interface SnapshotSqlAdapter<T> { Class<T> type(); SqlTableSpec tableSpec(); void bind(T value, SqlParameterSink sink); }",
-            "org/pipelineframework/persistence/sql/BuiltInColumnCodecs.java",
-            "package org.pipelineframework.persistence.sql; import java.nio.file.Path; import java.time.Instant; import java.util.Currency; public final class BuiltInColumnCodecs { public static void bindCurrency(SqlParameterSink s, Currency v, SqlColumnType t) {} public static void bindPath(SqlParameterSink s, Path v, SqlColumnType t) {} public static void bindEnum(SqlParameterSink s, Enum<?> v, SqlColumnType t) {} public static void bindInstant(SqlParameterSink s, Instant v, SqlColumnType t) {} }");
+            "package io.quarkus.arc; public @interface Unremovable {}");
         List<Path> paths = new ArrayList<>();
         for (Map.Entry<String, String> entry : stubs.entrySet()) {
             Path p = root.resolve(entry.getKey());

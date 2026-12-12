@@ -114,7 +114,7 @@ final class SnapshotSqlModelResolver {
 
         List<CandidateProperty> properties = kind == ElementKind.RECORD
             ? collectRecordProperties(targetType)
-            : collectClassProperties(targetType);
+            : collectClassProperties(targetType, errors);
 
         if (properties.isEmpty()) {
             errors.add("Persisted snapshot type '" + targetType.getQualifiedName()
@@ -259,7 +259,7 @@ final class SnapshotSqlModelResolver {
         return result;
     }
 
-    private List<CandidateProperty> collectClassProperties(TypeElement classType) {
+    private List<CandidateProperty> collectClassProperties(TypeElement classType, List<String> errors) {
         List<TypeElement> hierarchy = new ArrayList<>();
         TypeElement current = classType;
         while (current != null && !"java.lang.Object".equals(current.getQualifiedName().toString())) {
@@ -274,17 +274,22 @@ final class SnapshotSqlModelResolver {
         }
 
         Map<String, ExecutableElement> getters = new LinkedHashMap<>();
+        Map<String, ExecutableElement> unsafeAnnotatedIdMethods = new LinkedHashMap<>();
         for (TypeElement level : hierarchy) {
             for (Element enclosed : level.getEnclosedElements()) {
                 if (enclosed.getKind() != ElementKind.METHOD) {
                     continue;
                 }
                 ExecutableElement method = (ExecutableElement) enclosed;
-                if (!method.getModifiers().contains(Modifier.PUBLIC)
-                    || method.getModifiers().contains(Modifier.STATIC)
-                    || !method.getParameters().isEmpty()
-                    || method.getReturnType().getKind() == TypeKind.VOID
-                    || throwsCheckedException(method)) {
+                boolean usableGetter = method.getModifiers().contains(Modifier.PUBLIC)
+                    && !method.getModifiers().contains(Modifier.STATIC)
+                    && method.getParameters().isEmpty()
+                    && method.getReturnType().getKind() != TypeKind.VOID
+                    && !throwsCheckedException(method);
+                if (!usableGetter) {
+                    if (hasAnnotation(method, SNAPSHOT_ID_ANNOTATION)) {
+                        unsafeAnnotatedIdMethods.put(method.getSimpleName().toString(), method);
+                    }
                     continue;
                 }
                 getters.put(method.getSimpleName().toString(), method);
@@ -300,6 +305,11 @@ final class SnapshotSqlModelResolver {
                 VariableElement field = (VariableElement) enclosed;
                 Set<Modifier> mods = field.getModifiers();
                 if (mods.contains(Modifier.STATIC) || mods.contains(Modifier.TRANSIENT)) {
+                    if (hasAnnotation(field, SNAPSHOT_ID_ANNOTATION)) {
+                        errors.add("Persisted snapshot type '" + classType.getQualifiedName()
+                            + "' declares @SnapshotId on static or transient field '" + field.getSimpleName()
+                            + "', which cannot be persisted.");
+                    }
                     continue;
                 }
                 String name = field.getSimpleName().toString();
@@ -310,6 +320,14 @@ final class SnapshotSqlModelResolver {
                 } else if (mods.contains(Modifier.PUBLIC)) {
                     accessor = name;
                 } else {
+                    if (hasAnnotation(field, SNAPSHOT_ID_ANNOTATION)
+                        || hasUnsafeAnnotatedIdGetter(name, unsafeAnnotatedIdMethods)
+                        || hasIncompatibleAnnotatedIdGetter(name, field.asType(), getters)) {
+                        errors.add("Persisted snapshot type '" + classType.getQualifiedName()
+                            + "' declares @SnapshotId on '" + name
+                            + "', which has no safe public accessor (provide a public no-arg getter with matching "
+                            + "return type that does not throw checked exceptions, or make the field public).");
+                    }
                     continue;
                 }
                 ColumnMeta meta = readColumnMeta(field, getter);
@@ -326,6 +344,36 @@ final class SnapshotSqlModelResolver {
             }
         }
         return List.copyOf(ordered.values());
+    }
+
+    private static boolean hasUnsafeAnnotatedIdGetter(
+        String fieldName,
+        Map<String, ExecutableElement> unsafeAnnotatedIdMethods
+    ) {
+        if (unsafeAnnotatedIdMethods.isEmpty()) {
+            return false;
+        }
+        String cap = Character.toUpperCase(fieldName.charAt(0)) + fieldName.substring(1);
+        return unsafeAnnotatedIdMethods.containsKey("get" + cap)
+            || unsafeAnnotatedIdMethods.containsKey("is" + cap)
+            || unsafeAnnotatedIdMethods.containsKey(fieldName);
+    }
+
+    private static boolean hasIncompatibleAnnotatedIdGetter(
+        String fieldName,
+        TypeMirror fieldType,
+        Map<String, ExecutableElement> getters
+    ) {
+        String cap = Character.toUpperCase(fieldName.charAt(0)) + fieldName.substring(1);
+        for (String candidate : List.of("get" + cap, "is" + cap, fieldName)) {
+            ExecutableElement method = getters.get(candidate);
+            if (method != null
+                && !isCompatibleReturnType(method.getReturnType(), fieldType)
+                && hasAnnotation(method, SNAPSHOT_ID_ANNOTATION)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static ExecutableElement findGetter(
