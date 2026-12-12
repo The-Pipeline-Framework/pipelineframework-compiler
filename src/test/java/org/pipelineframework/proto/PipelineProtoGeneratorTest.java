@@ -947,7 +947,7 @@ class PipelineProtoGeneratorTest {
         String union = Files.readString(outputDir.resolve("com/example/payments/domain/Outcome.java"));
         String adapters = Files.readString(outputDir.resolve("com/example/payments/domain/PipelineDomainProtoAdapters.java"));
         assertTrue(union.contains("public sealed interface Outcome permits Outcome.Approved"));
-        assertTrue(union.contains("record Approved(Approved value) implements Outcome"));
+        assertTrue(union.contains("record Approved(com.example.payments.domain.Approved value) implements Outcome"));
         assertTrue(union.contains("return \"approved\""));
         assertTrue(adapters.contains("setApproved(toProto(variant.value()))"));
         assertTrue(adapters.contains("case APPROVED -> { return new Outcome.Approved(fromProto(value.getApproved())); }"));

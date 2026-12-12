@@ -20,7 +20,9 @@ import org.pipelineframework.config.template.PipelineTemplateJavaScalarTypes;
 import org.pipelineframework.config.template.PipelineTemplateTypeDefinition;
 import org.pipelineframework.config.template.PipelineTemplateTypeModel;
 import org.pipelineframework.config.template.PipelineTemplateTypeReference;
+import org.pipelineframework.config.template.PipelineIdlStateResolver;
 import org.pipelineframework.processor.ir.TypeMapping;
+import org.pipelineframework.proto.PipelineJavaProtoFieldNames;
 import org.pipelineframework.proto.PipelineJavaProtoScalarExpressions;
 
 /** Emits typed REST and protobuf adapters for normalized v3 record bindings. */
@@ -77,6 +79,9 @@ final class CanonicalRecordTransportRenderer {
         record.fields().stream().filter(this::optionalNonNull).forEach(field -> source
             .append("        ").append(field.name()).append(" = ").append(field.name())
             .append(" == null ? java.util.Optional.empty() : ").append(field.name()).append(";\n"));
+        record.fields().stream().filter(field -> field.type() instanceof PipelineTemplateTypeReference.MapType)
+            .forEach(field -> source.append("        ").append(field.name()).append(" = java.util.Map.copyOf(")
+                .append(field.name()).append(");\n"));
         record.fields().stream().filter(field -> !field.repeated() && !optionalNonNull(field)).forEach(field -> {
             source.append("        java.util.Objects.requireNonNull(").append(field.name())
                 .append(", \"").append(field.name()).append(" must not be null\");\n");
@@ -262,6 +267,9 @@ final class CanonicalRecordTransportRenderer {
     }
 
     private String fromGrpc(BoundField field, Map<String, CanonicalTransportTypeBinding> nested) {
+        if (field.definition().type() instanceof PipelineTemplateTypeReference.MapType) {
+            return "value.get" + grpcMapAccessorSuffix(field) + "Map()";
+        }
         String value = "value.get" + capitalized(field.definition().name())
             + (field.definition().repeated() ? "List()" : "()");
         if (optionalNonNullScalar(field.definition())) {
@@ -356,6 +364,10 @@ final class CanonicalRecordTransportRenderer {
     }
 
     private String dtoJavaType(PipelineTemplateTypeDefinition.Field field) {
+        if (field.type() instanceof PipelineTemplateTypeReference.MapType map) {
+            return "java.util.Map<" + scalarTypes.typeName(map.keyType().name()) + ", "
+                + scalarTypes.typeName(map.valueType().name()) + ">";
+        }
         String type = field.type() instanceof PipelineTemplateTypeReference.Scalar scalar
             ? scalarTypes.typeName(scalar.name())
             : basePackage + ".dto." + field.type().name() + "Dto";
@@ -404,7 +416,15 @@ final class CanonicalRecordTransportRenderer {
     }
 
     private String grpcSetter(BoundField field) {
+        if (field.definition().type() instanceof PipelineTemplateTypeReference.MapType) {
+            return "putAll" + grpcMapAccessorSuffix(field);
+        }
         return (field.definition().repeated() ? "addAll" : "set") + capitalized(field.definition().name());
+    }
+
+    private String grpcMapAccessorSuffix(BoundField field) {
+        return PipelineJavaProtoFieldNames.accessorSuffix(
+            PipelineIdlStateResolver.toProtoFieldName(field.definition().name()));
     }
 
     private String fromProtoScalar(String scalar, String expression) {

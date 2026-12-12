@@ -26,6 +26,8 @@ import java.nio.file.Path;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.pipelineframework.config.template.PipelineIdlSnapshot;
+import org.pipelineframework.config.template.PipelineTemplateConfigLoader;
 
 class PipelineJavaDomainGeneratorTest {
 
@@ -50,6 +52,31 @@ class PipelineJavaDomainGeneratorTest {
     try (var generatedSources = Files.walk(outputDir)) {
       assertTrue(generatedSources.anyMatch(path -> path.getFileName().toString().endsWith(".java")));
     }
+  }
+
+  @Test
+  void usesProtocMapAccessorsForFieldsWithUnderscoresDigitsAndReservedNames() throws Exception {
+    Path configPath = tempDir.resolve("pipeline.tpl");
+    Files.writeString(configPath, """
+        module com.example
+        app "Map accessors" via grpc on compute
+
+        record Request
+          partner_s3attributes: map<string, string>
+          serialized_size: map<string, string>
+
+        pipeline of Request: main
+          process Request
+        """);
+    var config = new PipelineTemplateConfigLoader().load(configPath);
+    var plan = new PipelineGenerationPlan(config.basePackage(), config.typeModel(), PipelineIdlSnapshot.from(config));
+    String adapters = new PipelineJavaDomainRenderer().render(plan).stream()
+        .filter(source -> source.relativePath().getFileName().toString().equals("PipelineDomainProtoAdapters.java"))
+        .findFirst().orElseThrow().content();
+    assertTrue(adapters.contains("builder.putAllPartnerS3Attributes(value.partner_s3attributes())"));
+    assertTrue(adapters.contains("value.getPartnerS3AttributesMap()"));
+    assertTrue(adapters.contains("builder.putAllSerializedSize_(value.serialized_size())"));
+    assertTrue(adapters.contains("value.getSerializedSize_Map()"));
   }
 
   private void copyFixture(String fixtureName, Path target) throws IOException {

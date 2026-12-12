@@ -37,6 +37,7 @@ import org.mockito.quality.Strictness;
 import org.pipelineframework.config.PlatformMode;
 import org.pipelineframework.processor.PipelineCompilationContext;
 import org.pipelineframework.processor.PipelineCompilerDiagnostics;
+import org.pipelineframework.processor.mapping.PipelineRuntimeMapping.Layout;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -71,6 +72,46 @@ class PipelineDiscoveryPhaseTest {
                 .thenReturn(mock(javax.lang.model.util.Elements.class));
         when(processingEnv.getFiler()).thenReturn(mock(javax.annotation.processing.Filer.class));
         when(processingEnv.getSourceVersion()).thenReturn(SourceVersion.RELEASE_21);
+    }
+
+    @Test
+    void discoversInlineMonolithDefaultsAndHonorsAnExternalOverride() throws Exception {
+        Path tpl = Files.writeString(tempDir.resolve("pipeline.tpl"), """
+            module com.example
+            app "Standalone" via rest on function
+            runtime (layout = monolith)
+            record Input
+              value: string
+            record Output
+              value: string
+            pipeline of Output: main
+              transform Input
+            """);
+        when(processingEnv.getOptions()).thenReturn(Map.of(
+            "pipeline.config", tpl.toString(),
+            "pipeline.moduleDir", tempDir.toString(),
+            "pipeline.module", "standalone",
+            "pipeline.orchestrator.generate", ""));
+
+        var inline = new PipelineCompilationContext(processingEnv,
+            org.pipelineframework.processor.Jsr269SourceInventoryTestSupport.snapshot(roundEnv));
+        new PipelineDiscoveryPhase().execute(inline);
+        assertEquals(Layout.MONOLITH, inline.getRuntimeMapping().layout());
+        assertEquals("standalone", inline.getRuntimeMapping().defaults().module());
+        assertTrue(inline.isOrchestratorGenerated());
+
+        Files.writeString(tempDir.resolve("pipeline.runtime.yaml"), """
+            layout: pipeline-runtime
+            runtimes: { worker: {} }
+            modules: { worker-module: { runtime: worker } }
+            defaults: { runtime: worker, module: worker-module }
+            """);
+        var overridden = new PipelineCompilationContext(processingEnv,
+            org.pipelineframework.processor.Jsr269SourceInventoryTestSupport.snapshot(roundEnv));
+        new PipelineDiscoveryPhase().execute(overridden);
+        assertEquals(Layout.PIPELINE_RUNTIME, overridden.getRuntimeMapping().layout());
+        assertEquals("worker-module", overridden.getRuntimeMapping().defaults().module());
+        assertFalse(overridden.isOrchestratorGenerated());
     }
 
     @Test

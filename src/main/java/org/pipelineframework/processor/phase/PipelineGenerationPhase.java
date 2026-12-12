@@ -1,6 +1,8 @@
 package org.pipelineframework.processor.phase;
 
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -13,6 +15,8 @@ import org.pipelineframework.processor.PipelineCompilationContext;
 import org.pipelineframework.processor.PipelineCompilationPhase;
 import org.pipelineframework.processor.StepDefinitionWriter;
 import org.pipelineframework.processor.ir.*;
+import org.pipelineframework.processor.mapping.PipelineRuntimeMapping;
+import org.pipelineframework.tpl.TplCompilerFrontend;
 import org.pipelineframework.processor.renderer.*;
 import org.pipelineframework.processor.util.OrchestratorClientPropertiesGenerator;
 import org.pipelineframework.processor.util.CheckpointHandoffMetadataGenerator;
@@ -332,6 +336,7 @@ public class PipelineGenerationPhase implements PipelineCompilationPhase {
                     DeploymentRole.ORCHESTRATOR_CLIENT.name());
             }
         }
+        registerMonolithSources(ctx);
         // Write role metadata
         try {
             roleMetadataGenerator.writeRoleMetadata();
@@ -389,6 +394,42 @@ public class PipelineGenerationPhase implements PipelineCompilationPhase {
         } catch (IOException e) {
             ctx.getCompilerDiagnostics().warning(
                 "Failed to write step definitions: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Register a standalone TPL Lambda's generated classes for the next javac round.
+     * Builds selecting explicit role output directories compile those directories themselves.
+     */
+    private void registerMonolithSources(PipelineCompilationContext ctx) throws IOException {
+        var options = ctx.getCompilerOptions().asMap();
+        boolean usesRoleDirectories = java.util.stream.Stream.of("pipeline.generatedSourcesDir", "pipeline.generatedSourcesRoot")
+            .map(options::get)
+            .anyMatch(value -> value != null && !value.isBlank());
+        if (ctx.getProcessingEnv() == null || !ctx.isOrchestratorGenerated() || !ctx.isPlatformModeFunction()
+            || ctx.getRuntimeMapping() == null || ctx.getRuntimeMapping().layout() != PipelineRuntimeMapping.Layout.MONOLITH
+            || ctx.getOriginalPipelineConfig().filter(TplCompilerFrontend::isTplPath).isEmpty()
+            || usesRoleDirectories) {
+            return;
+        }
+        Path root = ctx.getGeneratedSourcesRoot();
+        Map<String, Path> sources = new TreeMap<>();
+        try (var files = Files.walk(root)) {
+            for (Path file : files.filter(Files::isRegularFile).filter(p -> p.toString().endsWith(".java")).toList()) {
+                Path relative = root.relativize(file);
+                String className = relative.subpath(1, relative.getNameCount()).toString()
+                    .replace(java.io.File.separatorChar, '.').replaceFirst("\\.java$", "");
+                Path previous = sources.putIfAbsent(className, file);
+                if (previous != null && Files.mismatch(previous, file) != -1) {
+                    throw new IOException("Conflicting generated source for monolith class " + className);
+                }
+            }
+        }
+        var filer = ctx.getProcessingEnv().getFiler();
+        for (var entry : sources.entrySet()) {
+            try (var writer = filer.createSourceFile(entry.getKey()).openWriter()) {
+                writer.write(Files.readString(entry.getValue()));
+            }
         }
     }
 

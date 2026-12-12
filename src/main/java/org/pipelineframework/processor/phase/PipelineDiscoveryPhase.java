@@ -34,6 +34,7 @@ import org.pipelineframework.processor.ir.PipelineOrchestratorModel;
 import org.pipelineframework.processor.ir.StepDefinition;
 import org.pipelineframework.processor.ir.PipelineTransport;
 import org.pipelineframework.processor.mapping.PipelineRuntimeMapping;
+import org.pipelineframework.tpl.TplAst.RuntimeDecl;
 import org.pipelineframework.processor.parser.StepDefinitionParser;
 import org.pipelineframework.processor.parser.ParsedPipelineDefinitionCatalog;
 import org.pipelineframework.processor.block.ImportedPipelineSources;
@@ -164,6 +165,8 @@ public class PipelineDiscoveryPhase implements PipelineCompilationPhase {
 
         PipelineTemplateConfig templateConfig;
         PipelineStepConfigLoader.StepConfig stepConfig;
+        Optional<RuntimeDecl> runtimeDefaults = Optional.empty();
+        boolean tplRoot = false;
         if (configPath.isPresent()) {
             Path resolvedConfig = configPath.orElseThrow();
             if (org.pipelineframework.tpl.TplCompilerFrontend.isTplPath(resolvedConfig)) {
@@ -171,6 +174,8 @@ public class PipelineDiscoveryPhase implements PipelineCompilationPhase {
                     var tpl = org.pipelineframework.tpl.TplCompilerFrontend.compile(resolvedConfig);
                     ctx.setSourceManifest(Optional.of(tpl.sourceManifest()));
                     ctx.setSourceSpanIndex(tpl.sourceSpans());
+                    runtimeDefaults = tpl.rootAst().runtime();
+                    tplRoot = true;
                 } catch (org.pipelineframework.tpl.TplDiagnosticException tplError) {
                     diagnostics.error(tplError.getMessage());
                     throw tplError;
@@ -216,19 +221,43 @@ public class PipelineDiscoveryPhase implements PipelineCompilationPhase {
             stepConfig = DEFAULT_STEP_CONFIG;
         }
 
-        // Load runtime mapping config (optional)
-        PipelineRuntimeMapping runtimeMapping = loadRuntimeMapping(moduleDir, diagnostics);
-        ctx.setRuntimeMapping(runtimeMapping);
-
         // Determine transport and platform modes
         PipelineTransport transportMode = transportPlatformResolver.resolveTransport(stepConfig.transport(), diagnostics);
         ctx.setTransportMode(transportMode);
         PlatformMode platformMode = transportPlatformResolver.resolvePlatform(stepConfig.platform(), diagnostics);
         ctx.setPlatformMode(platformMode);
 
+        PipelineRuntimeMapping externalMapping = loadRuntimeMapping(moduleDir, diagnostics);
+        if (externalMapping != null) {
+            ctx.setRuntimeMapping(externalMapping);
+        } else {
+            boolean standaloneFunction = tplRoot && !ctx.isPluginHost() && platformMode == PlatformMode.FUNCTION
+                && transportMode == PipelineTransport.REST;
+            runtimeDefaults.map(RuntimeDecl::layout)
+                .or(() -> standaloneFunction ? Optional.of("monolith") : Optional.empty())
+                .ifPresent(layoutName -> applyRuntimeDefaults(ctx, layoutName, standaloneFunction));
+        }
+
         // Discover orchestrator models if present
         List<PipelineOrchestratorModel> orchestratorModels = discoverOrchestratorModels(ctx, orchestratorElements);
         ctx.setOrchestratorModels(orchestratorModels);
+    }
+
+    private void applyRuntimeDefaults(PipelineCompilationContext ctx, String layoutName, boolean standaloneFunction) {
+        var layout = PipelineRuntimeMapping.Layout.fromString(layoutName);
+        String module = Optional.ofNullable(ctx.getModuleName()).orElse("app");
+        if (layout == PipelineRuntimeMapping.Layout.MONOLITH) {
+            ctx.setModuleName(module);
+            String orchestratorOption = ctx.getCompilerOptions().asMap().get("pipeline.orchestrator.generate");
+            if (standaloneFunction && (orchestratorOption == null || orchestratorOption.isBlank())) {
+                ctx.setOrchestratorGenerated(true);
+            }
+        }
+        var defaults = layout == PipelineRuntimeMapping.Layout.MONOLITH
+            ? new PipelineRuntimeMapping.Defaults("local", module, PipelineRuntimeMapping.SyntheticDefaults.defaultValues())
+            : PipelineRuntimeMapping.Defaults.defaultValues();
+        ctx.setRuntimeMapping(new PipelineRuntimeMapping(layout, PipelineRuntimeMapping.Validation.AUTO, defaults,
+            Map.of(), Map.of(), Map.of(), Map.of()));
     }
 
     private List<URL> applicationBlockManifests(PipelineCompilationContext ctx, Path applicationConfig) {

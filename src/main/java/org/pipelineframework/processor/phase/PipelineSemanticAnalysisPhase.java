@@ -481,6 +481,9 @@ public class PipelineSemanticAnalysisPhase implements PipelineCompilationPhase {
      * @return true if orchestrator should be generated, false otherwise
      */
     protected boolean shouldGenerateOrchestrator(PipelineCompilationContext ctx) {
+        if (ctx.isOrchestratorGenerated()) {
+            return true;
+        }
         // Check if there are orchestrator elements annotated
         Set<? extends Element> orchestratorElements = ctx.getSourceInventory().pipelineOrchestratorElements();
         
