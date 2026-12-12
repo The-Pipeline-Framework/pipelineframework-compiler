@@ -16,6 +16,7 @@
 
 package org.pipelineframework.processor.phase;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -50,6 +51,7 @@ final class SnapshotSqlModelResolver {
     static final String SNAPSHOT_ID_ANNOTATION = "org.pipelineframework.persistence.annotation.SnapshotId";
     private static final String COLUMN_CODEC_INTERFACE = "org.pipelineframework.persistence.sql.ColumnCodec";
     private static final Pattern VALID_IDENTIFIER = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
+    private static final int MAX_IDENTIFIER_BYTES = 63;
 
     enum BindingKind {
         DIRECT,
@@ -105,6 +107,9 @@ final class SnapshotSqlModelResolver {
         if (!VALID_IDENTIFIER.matcher(tableName).matches()) {
             errors.add("Invalid @SnapshotTable name '" + tableName + "' on '" + targetType.getQualifiedName()
                 + "': expected SQL identifier [A-Za-z_][A-Za-z0-9_]*.");
+        } else if (tableName.getBytes(StandardCharsets.UTF_8).length > MAX_IDENTIFIER_BYTES) {
+            errors.add("Invalid @SnapshotTable name '" + tableName + "' on '" + targetType.getQualifiedName()
+                + "': SQL identifier exceeds PostgreSQL's " + MAX_IDENTIFIER_BYTES + "-byte limit.");
         }
 
         List<CandidateProperty> properties = kind == ElementKind.RECORD
@@ -136,6 +141,12 @@ final class SnapshotSqlModelResolver {
                 errors.add("Invalid @SnapshotColumn name '" + colName + "' on '"
                     + targetType.getQualifiedName() + "." + prop.propertyName()
                     + "': expected SQL identifier [A-Za-z_][A-Za-z0-9_]*.");
+                continue;
+            }
+            if (colName.getBytes(StandardCharsets.UTF_8).length > MAX_IDENTIFIER_BYTES) {
+                errors.add("Invalid @SnapshotColumn name '" + colName + "' on '"
+                    + targetType.getQualifiedName() + "." + prop.propertyName()
+                    + "': SQL identifier exceeds PostgreSQL's " + MAX_IDENTIFIER_BYTES + "-byte limit.");
                 continue;
             }
             if (!seenColumns.add(colName.toLowerCase(Locale.ROOT))) {
@@ -272,7 +283,8 @@ final class SnapshotSqlModelResolver {
                 if (!method.getModifiers().contains(Modifier.PUBLIC)
                     || method.getModifiers().contains(Modifier.STATIC)
                     || !method.getParameters().isEmpty()
-                    || method.getReturnType().getKind() == TypeKind.VOID) {
+                    || method.getReturnType().getKind() == TypeKind.VOID
+                    || throwsCheckedException(method)) {
                     continue;
                 }
                 getters.put(method.getSimpleName().toString(), method);
@@ -323,17 +335,71 @@ final class SnapshotSqlModelResolver {
     ) {
         String cap = Character.toUpperCase(fieldName.charAt(0)) + fieldName.substring(1);
         ExecutableElement exact = getters.get("get" + cap);
-        if (exact != null) {
+        if (exact != null && isCompatibleReturnType(exact.getReturnType(), fieldType)) {
             return exact;
         }
         if (fieldType.getKind() == TypeKind.BOOLEAN
             || "java.lang.Boolean".equals(declaredQualifiedName(fieldType))) {
             ExecutableElement isGetter = getters.get("is" + cap);
-            if (isGetter != null) {
+            if (isGetter != null && isCompatibleReturnType(isGetter.getReturnType(), fieldType)) {
                 return isGetter;
             }
         }
-        return getters.get(fieldName);
+        ExecutableElement direct = getters.get(fieldName);
+        return (direct != null && isCompatibleReturnType(direct.getReturnType(), fieldType)) ? direct : null;
+    }
+
+    private static boolean throwsCheckedException(ExecutableElement method) {
+        for (TypeMirror thrown : method.getThrownTypes()) {
+            if (!isUncheckedThrowable(thrown)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isUncheckedThrowable(TypeMirror type) {
+        if (type == null || type.getKind() != TypeKind.DECLARED) {
+            return false;
+        }
+        TypeElement current = ((DeclaredType) type).asElement() instanceof TypeElement te ? te : null;
+        while (current != null) {
+            String fqcn = current.getQualifiedName().toString();
+            if ("java.lang.RuntimeException".equals(fqcn) || "java.lang.Error".equals(fqcn)) {
+                return true;
+            }
+            TypeMirror superMirror = current.getSuperclass();
+            if (superMirror != null && superMirror.getKind() == TypeKind.DECLARED
+                && ((DeclaredType) superMirror).asElement() instanceof TypeElement superEl) {
+                current = superEl;
+            } else {
+                current = null;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isCompatibleReturnType(TypeMirror returnType, TypeMirror fieldType) {
+        if (returnType == null || fieldType == null) {
+            return false;
+        }
+        if (returnType.getKind() != fieldType.getKind()) {
+            return false;
+        }
+        if (returnType.getKind().isPrimitive()) {
+            return true;
+        }
+        if (returnType.getKind() == TypeKind.ARRAY && fieldType.getKind() == TypeKind.ARRAY) {
+            return isCompatibleReturnType(
+                ((ArrayType) returnType).getComponentType(),
+                ((ArrayType) fieldType).getComponentType());
+        }
+        if (returnType.getKind() == TypeKind.DECLARED && fieldType.getKind() == TypeKind.DECLARED) {
+            String returnFqcn = declaredQualifiedName(returnType);
+            String fieldFqcn = declaredQualifiedName(fieldType);
+            return returnFqcn != null && returnFqcn.equals(fieldFqcn);
+        }
+        return returnType.toString().equals(fieldType.toString());
     }
 
     private Optional<TypeResolution> resolveType(

@@ -23,8 +23,10 @@ import java.util.Set;
 import javax.lang.model.element.TypeElement;
 import javax.lang.model.util.Elements;
 
+import com.squareup.javapoet.ClassName;
 import org.pipelineframework.config.template.PipelineTemplateConfig;
 import org.pipelineframework.config.template.PipelineTemplateDialect;
+import org.pipelineframework.config.template.PipelineTemplateTypeDefinition;
 import org.pipelineframework.config.template.RepresentationMapping;
 import org.pipelineframework.processor.AspectExpansionProcessor;
 import org.pipelineframework.processor.PipelineCompilationContext;
@@ -33,6 +35,7 @@ import org.pipelineframework.processor.ir.AspectScope;
 import org.pipelineframework.processor.ir.PipelineAspectModel;
 import org.pipelineframework.processor.ir.PipelineStepModel;
 import org.pipelineframework.processor.ir.TypeMapping;
+import org.pipelineframework.processor.routing.V3JavaTypeResolver;
 
 /**
  * Compile-time validator for ORM-free SQL snapshot persistence targets (ADR-0100).
@@ -98,19 +101,64 @@ final class SnapshotSqlValidator {
         Set<String> candidates = new LinkedHashSet<>();
         PipelineTemplateConfig template = ctx.getPipelineTemplateConfig();
         List<PipelineStepModel> steps = ctx.getStepModels() == null ? List.of() : ctx.getStepModels();
+        List<PipelineStepModel> businessSteps = steps.stream()
+            .filter(step -> step != null && !step.sideEffect())
+            .toList();
+
+        // Dedicated plugin hosts keep only synthetic persistence side-effect models after role filtering;
+        // validate their observed targets directly as well.
+        for (PipelineStepModel step : steps) {
+            if (step == null || !step.sideEffect() || step.serviceClassName() == null) {
+                continue;
+            }
+            if (!PERSISTENCE_SERVICE_FQCN.equals(step.serviceClassName().canonicalName())) {
+                continue;
+            }
+            TypeMapping mapping = step.inputMapping() != null ? step.inputMapping() : step.outputMapping();
+            if (mapping != null && mapping.domainType() != null) {
+                String domainTypeName = mapping.domainType().toString();
+                Optional<String> mapped = resolvePersistenceRepresentation(domainTypeName, template);
+                candidates.add(mapped.orElse(domainTypeName));
+            }
+        }
 
         for (PipelineAspectModel aspect : persistenceAspects) {
-            if (aspect.targetTypes() != null && !aspect.targetTypes().isEmpty()) {
-                for (String targetType : aspect.targetTypes()) {
-                    resolveTemplateOrQualifiedType(targetType, template).ifPresent(candidates::add);
+            Set<String> targetSteps = extractTargetSteps(aspect);
+            boolean hasNamedTargets = aspect.targetTypes() != null && !aspect.targetTypes().isEmpty();
+
+            if (hasNamedTargets) {
+                Set<String> expandedTargetNames = expandConcreteTargetNames(aspect.targetTypes(), template);
+                if (businessSteps.isEmpty()) {
+                    for (String concreteName : expandedTargetNames) {
+                        resolveTemplateOrQualifiedType(concreteName, template).ifPresent(candidates::add);
+                    }
+                    continue;
+                }
+                Set<String> observedAtScopedSteps = new LinkedHashSet<>();
+                for (PipelineStepModel step : businessSteps) {
+                    if (aspect.scope() == AspectScope.STEPS && !matchesTargetStep(targetSteps, step.serviceName())) {
+                        continue;
+                    }
+                    TypeMapping mapping = aspect.position() == AspectPosition.BEFORE_STEP
+                        ? step.inputMapping()
+                        : step.outputMapping();
+                    if (mapping == null || mapping.domainType() == null) {
+                        continue;
+                    }
+                    collectScopedObservedSemanticNames(mapping.domainType().toString(), template, observedAtScopedSteps);
+                }
+                for (String concreteName : expandedTargetNames) {
+                    if (observedAtScopedSteps.contains(concreteName)
+                        || resolveTemplateOrQualifiedType(concreteName, template)
+                            .map(observedAtScopedSteps::contains)
+                            .orElse(false)) {
+                        resolveTemplateOrQualifiedType(concreteName, template).ifPresent(candidates::add);
+                    }
                 }
                 continue;
             }
-            Set<String> targetSteps = extractTargetSteps(aspect);
-            for (PipelineStepModel step : steps) {
-                if (step == null || step.sideEffect()) {
-                    continue;
-                }
+
+            for (PipelineStepModel step : businessSteps) {
                 if (aspect.scope() == AspectScope.STEPS && !matchesTargetStep(targetSteps, step.serviceName())) {
                     continue;
                 }
@@ -128,6 +176,54 @@ final class SnapshotSqlValidator {
         return candidates;
     }
 
+    private Set<String> expandConcreteTargetNames(List<String> targetTypes, PipelineTemplateConfig template) {
+        Set<String> expanded = new LinkedHashSet<>();
+        for (String targetType : targetTypes) {
+            if (targetType == null || targetType.isBlank()) {
+                continue;
+            }
+            String trimmed = targetType.trim();
+            if (template != null && template.dialect() == PipelineTemplateDialect.V3 && template.typeModel() != null) {
+                Set<String> concrete = template.typeModel().concreteTypeNames(trimmed);
+                if (concrete != null && !concrete.isEmpty()) {
+                    expanded.addAll(concrete);
+                    continue;
+                }
+            }
+            expanded.add(trimmed);
+        }
+        return expanded;
+    }
+
+    private void collectScopedObservedSemanticNames(
+        String domainFqcn,
+        PipelineTemplateConfig template,
+        Set<String> out
+    ) {
+        out.add(domainFqcn);
+        int lastDot = domainFqcn.lastIndexOf('.');
+        String simpleName = lastDot >= 0 ? domainFqcn.substring(lastDot + 1) : domainFqcn;
+        out.add(simpleName);
+        if (template == null || template.dialect() != PipelineTemplateDialect.V3 || template.typeModel() == null) {
+            return;
+        }
+        V3JavaTypeResolver resolver = new V3JavaTypeResolver(template);
+        ClassName domainClass = ClassName.bestGuess(domainFqcn);
+        resolver.semanticType(domainClass).ifPresent(semantic -> {
+            out.add(semantic);
+            if (template.typeModel().definition(semantic).orElse(null) instanceof PipelineTemplateTypeDefinition.UnionType) {
+                out.addAll(template.typeModel().concreteTypeNames(semantic));
+            }
+        });
+        for (var entry : template.typeModel().definitions().entrySet()) {
+            if (entry.getValue() instanceof PipelineTemplateTypeDefinition.UnionType
+                && resolver.resolve(entry.getKey()).filter(domainClass::equals).isPresent()) {
+                out.add(entry.getKey());
+                out.addAll(template.typeModel().concreteTypeNames(entry.getKey()));
+            }
+        }
+    }
+
     private Optional<String> resolveTemplateOrQualifiedType(String typeName, PipelineTemplateConfig template) {
         if (typeName == null || typeName.isBlank()) {
             return Optional.empty();
@@ -140,8 +236,9 @@ final class SnapshotSqlValidator {
             if (mapped.isPresent()) {
                 return mapped;
             }
-            if (!trimmed.contains(".") && template.basePackage() != null && !template.basePackage().isBlank()) {
-                return Optional.of(template.basePackage() + ".domain." + trimmed);
+            Optional<ClassName> resolved = new V3JavaTypeResolver(template).resolve(trimmed);
+            if (resolved.isPresent()) {
+                return Optional.of(resolved.get().canonicalName());
             }
         }
         return Optional.of(trimmed);
@@ -154,6 +251,16 @@ final class SnapshotSqlValidator {
             || domainFqcn == null
             || domainFqcn.isBlank()) {
             return Optional.empty();
+        }
+        V3JavaTypeResolver resolver = new V3JavaTypeResolver(template);
+        Optional<String> semantic = resolver.semanticType(ClassName.bestGuess(domainFqcn));
+        if (semantic.isPresent()) {
+            Optional<String> mapped = template.typeModel().representationMapping(semantic.get(), "persistence")
+                .flatMap(RepresentationMapping::representationType)
+                .filter(name -> !name.isBlank());
+            if (mapped.isPresent()) {
+                return mapped;
+            }
         }
         int lastDot = domainFqcn.lastIndexOf('.');
         String simpleName = lastDot >= 0 ? domainFqcn.substring(lastDot + 1) : domainFqcn;

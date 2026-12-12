@@ -102,6 +102,8 @@ class SnapshotSqlGeneratorAndValidatorTest {
         assertTrue(ddl.contains("CREATE TABLE IF NOT EXISTS \"payment_record\""));
         assertTrue(ddl.contains("\"id\" UUID NOT NULL"));
         assertTrue(ddl.contains("\"csv_id\" TEXT"));
+        assertTrue(ddl.contains("\"amount\" NUMERIC"));
+        assertFalse(ddl.contains("NUMERIC(38, 6)"));
         assertTrue(ddl.contains("PRIMARY KEY (\"id\")"));
     }
 
@@ -200,6 +202,62 @@ class SnapshotSqlGeneratorAndValidatorTest {
         assertTrue(errors.stream().anyMatch(msg -> msg.contains("Duplicate SQL column name")));
     }
 
+    @Test
+    void rejectsIdentifiersExceedingPostgresLimit() throws Exception {
+        String longName = "a".repeat(64);
+        String source = """
+            package com.example.snap;
+
+            import java.util.UUID;
+            import org.pipelineframework.persistence.annotation.SnapshotColumn;
+
+            public record LongColRecord(
+                UUID id,
+                @SnapshotColumn("%s") String payload
+            ) {}
+            """.formatted(longName);
+
+        List<String> errors = runWithJavac(
+            Map.of("com/example/snap/LongColRecord.java", source),
+            "com.example.snap.LongColRecord",
+            tempDir.resolve("gen-longcol"));
+
+        assertFalse(errors.isEmpty());
+        assertTrue(errors.stream().anyMatch(msg -> msg.contains("63-byte limit")));
+    }
+
+    @Test
+    void skipsCheckedExceptionAndIncompatibleGettersOnSnapshotClass() throws Exception {
+        String source = """
+            package com.example.snap;
+
+            import java.io.IOException;
+            import java.util.UUID;
+
+            public class BadGetterSnapshot {
+                private UUID id;
+                private Status status;
+                public enum Status { OK }
+
+                public UUID getId() throws IOException {
+                    return id;
+                }
+
+                public String getStatus() {
+                    return status == null ? null : status.name();
+                }
+            }
+            """;
+
+        List<String> errors = runWithJavac(
+            Map.of("com/example/snap/BadGetterSnapshot.java", source),
+            "com.example.snap.BadGetterSnapshot",
+            tempDir.resolve("gen-badgetter"));
+
+        assertFalse(errors.isEmpty());
+        assertTrue(errors.stream().anyMatch(msg -> msg.contains("has no readable record components or getter-backed properties")));
+    }
+
     private List<String> runWithJavac(
         Map<String, String> sources,
         String targetFqcn,
@@ -274,7 +332,58 @@ class SnapshotSqlGeneratorAndValidatorTest {
                 }
             }));
             assertTrue(task.call(), "javac compilation should succeed");
+            if (recordedErrors.isEmpty() && Files.exists(outputDir)) {
+                List<Path> generatedSources;
+                try (var stream = Files.walk(outputDir)) {
+                    generatedSources = stream
+                        .filter(path -> path.toString().endsWith(".java"))
+                        .toList();
+                }
+                if (!generatedSources.isEmpty()) {
+                    Path stubRoot = Files.createTempDirectory(tempDir, "stub-");
+                    List<Path> stubFiles = writeCompileCheckStubs(stubRoot);
+                    List<Path> allGenFiles = new ArrayList<>(generatedSources);
+                    allGenFiles.addAll(stubFiles);
+                    Path generatedClasses = Files.createTempDirectory(tempDir, "gen-cls-");
+                    List<String> genOptions = List.of(
+                        "-d", generatedClasses.toString(),
+                        "-classpath", classesRoot + java.io.File.pathSeparator + System.getProperty("java.class.path"));
+                    Iterable<? extends JavaFileObject> genUnits = fm.getJavaFileObjectsFromPaths(allGenFiles);
+                    javax.tools.DiagnosticCollector<JavaFileObject> genDiags = new javax.tools.DiagnosticCollector<>();
+                    Boolean compiled = compiler.getTask(null, fm, genDiags, genOptions, null, genUnits).call();
+                    assertTrue(Boolean.TRUE.equals(compiled),
+                        "Expected generated SnapshotSqlAdapter to compile cleanly, diagnostics: " + genDiags.getDiagnostics());
+                }
+            }
         }
         return recordedErrors;
+    }
+
+    private static List<Path> writeCompileCheckStubs(Path root) throws Exception {
+        Map<String, String> stubs = Map.of(
+            "jakarta/enterprise/context/ApplicationScoped.java",
+            "package jakarta.enterprise.context; public @interface ApplicationScoped {}",
+            "io/quarkus/arc/Unremovable.java",
+            "package io.quarkus.arc; public @interface Unremovable {}",
+            "org/pipelineframework/persistence/sql/SqlColumnType.java",
+            "package org.pipelineframework.persistence.sql; public enum SqlColumnType { UUID, VARCHAR, TEXT, BOOLEAN, SMALLINT, INTEGER, BIGINT, DOUBLE, DECIMAL, TIMESTAMP_TZ, TIMESTAMP, DATE, BYTEA, JSONB }",
+            "org/pipelineframework/persistence/sql/SqlColumnSpec.java",
+            "package org.pipelineframework.persistence.sql; public record SqlColumnSpec(String columnName, SqlColumnType sqlType, boolean primaryKey, boolean nullable, int length) {}",
+            "org/pipelineframework/persistence/sql/SqlTableSpec.java",
+            "package org.pipelineframework.persistence.sql; import java.util.List; public record SqlTableSpec(String tableName, List<SqlColumnSpec> columns) {}",
+            "org/pipelineframework/persistence/sql/SqlParameterSink.java",
+            "package org.pipelineframework.persistence.sql; public interface SqlParameterSink { void addValue(Object v, SqlColumnType t); void addNull(SqlColumnType t); default void addNullable(Object v, SqlColumnType t) { if (v == null) addNull(t); else addValue(v, t); } }",
+            "org/pipelineframework/persistence/sql/SnapshotSqlAdapter.java",
+            "package org.pipelineframework.persistence.sql; public interface SnapshotSqlAdapter<T> { Class<T> type(); SqlTableSpec tableSpec(); void bind(T value, SqlParameterSink sink); }",
+            "org/pipelineframework/persistence/sql/BuiltInColumnCodecs.java",
+            "package org.pipelineframework.persistence.sql; import java.nio.file.Path; import java.time.Instant; import java.util.Currency; public final class BuiltInColumnCodecs { public static void bindCurrency(SqlParameterSink s, Currency v, SqlColumnType t) {} public static void bindPath(SqlParameterSink s, Path v, SqlColumnType t) {} public static void bindEnum(SqlParameterSink s, Enum<?> v, SqlColumnType t) {} public static void bindInstant(SqlParameterSink s, Instant v, SqlColumnType t) {} }");
+        List<Path> paths = new ArrayList<>();
+        for (Map.Entry<String, String> entry : stubs.entrySet()) {
+            Path p = root.resolve(entry.getKey());
+            Files.createDirectories(p.getParent());
+            Files.writeString(p, entry.getValue(), StandardCharsets.UTF_8);
+            paths.add(p);
+        }
+        return paths;
     }
 }

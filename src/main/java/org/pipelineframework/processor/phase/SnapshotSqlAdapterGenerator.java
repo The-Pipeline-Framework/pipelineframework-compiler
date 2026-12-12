@@ -21,6 +21,10 @@ import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -59,6 +63,11 @@ final class SnapshotSqlAdapterGenerator {
     private static final ClassName BUILT_IN_CODECS = ClassName.get(SQL_PKG, "BuiltInColumnCodecs");
 
     private final SnapshotSqlModelResolver modelResolver = new SnapshotSqlModelResolver();
+    private final Map<String, String> emittedAdapters = new HashMap<>();
+    private final Map<String, EmittedTableDdl> emittedDdls = new HashMap<>();
+
+    private record EmittedTableDdl(String targetFqcn, String ddl) {
+    }
 
     void generateIfSupported(
         PipelineCompilationContext ctx,
@@ -93,7 +102,21 @@ final class SnapshotSqlAdapterGenerator {
         Path outputDir,
         SnapshotSqlModelResolver.ResolvedTable table
     ) {
-        String adapterSimpleName = targetClassName.simpleName() + "SnapshotSqlAdapter";
+        String baseSimpleName = targetClassName.simpleName() + "SnapshotSqlAdapter";
+        String baseFqcn = packageName.isEmpty() ? baseSimpleName : packageName + "." + baseSimpleName;
+        String targetFqcn = targetClassName.canonicalName();
+        String existingTarget = emittedAdapters.get(baseFqcn);
+        String adapterSimpleName = baseSimpleName;
+        if (existingTarget != null) {
+            if (existingTarget.equals(targetFqcn)) {
+                return;
+            }
+            adapterSimpleName = targetClassName.simpleName() + "_" + shortHash(targetFqcn) + "SnapshotSqlAdapter";
+        }
+        String adapterFqcn = packageName.isEmpty() ? adapterSimpleName : packageName + "." + adapterSimpleName;
+        if (targetFqcn.equals(emittedAdapters.putIfAbsent(adapterFqcn, targetFqcn))) {
+            return;
+        }
         TypeSpec.Builder builder = TypeSpec.classBuilder(adapterSimpleName)
             .addModifiers(Modifier.PUBLIC, Modifier.FINAL)
             .addSuperinterface(ParameterizedTypeName.get(SNAPSHOT_SQL_ADAPTER, targetClassName))
@@ -213,6 +236,18 @@ final class SnapshotSqlAdapterGenerator {
         SnapshotSqlModelResolver.ResolvedTable table
     ) {
         String ddl = renderPostgresDdl(table) + "\n";
+        String targetFqcn = table.targetType().getQualifiedName().toString();
+        EmittedTableDdl previous = emittedDdls.get(table.tableName());
+        if (previous != null) {
+            if (previous.ddl().equals(ddl)) {
+                return;
+            }
+            ctx.getCompilerDiagnostics().error(
+                "Conflicting SQL snapshot table definition for '" + table.tableName()
+                    + "' between '" + previous.targetFqcn() + "' and '" + targetFqcn + "'.");
+            return;
+        }
+        emittedDdls.put(table.tableName(), new EmittedTableDdl(targetFqcn, ddl));
         String relativePath = "META-INF/pipeline/sql/" + table.tableName() + ".sql";
         Path fileInOutput = outputDir.resolve(relativePath);
         try {
@@ -266,7 +301,7 @@ final class SnapshotSqlAdapterGenerator {
             case "INTEGER" -> "INTEGER";
             case "BIGINT" -> "BIGINT";
             case "DOUBLE" -> "DOUBLE PRECISION";
-            case "DECIMAL" -> "NUMERIC(38, 6)";
+            case "DECIMAL" -> "NUMERIC";
             case "TIMESTAMP_TZ" -> "TIMESTAMPTZ";
             case "TIMESTAMP" -> "TIMESTAMP";
             case "DATE" -> "DATE";
@@ -274,5 +309,14 @@ final class SnapshotSqlAdapterGenerator {
             case "JSONB" -> "JSONB";
             default -> "TEXT";
         };
+    }
+
+    private static String shortHash(String input) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(input.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest, 0, 4);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 algorithm unavailable", e);
+        }
     }
 }
