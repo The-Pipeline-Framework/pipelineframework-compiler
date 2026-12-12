@@ -33,6 +33,7 @@ public class SideEffectBeanService {
     private static final String PERSISTENCE_SERVICE_CLASS = "org.pipelineframework.plugin.persistence.PersistenceService";
 
     private final GenerationPathResolver pathResolver;
+    private final SnapshotSqlAdapterGenerator snapshotSqlAdapterGenerator = new SnapshotSqlAdapterGenerator();
 
     public SideEffectBeanService(GenerationPathResolver pathResolver) {
         this.pathResolver = Objects.requireNonNull(pathResolver, "pathResolver must not be null");
@@ -84,7 +85,8 @@ public class SideEffectBeanService {
         if (constructor != null) {
             beanBuilder.addMethod(constructor);
         }
-        resolvePersistenceMapping(ctx, model, observedType).ifPresent(mapping -> {
+        var persistenceMapping = resolvePersistenceMapping(ctx, model, observedType);
+        persistenceMapping.ifPresent(mapping -> {
             beanBuilder.addField(FieldSpec.builder(mapping.mapperType(), "representationMapper", Modifier.PRIVATE)
                 .addAnnotation(AnnotationSpec.builder(ClassName.get("jakarta.inject", "Inject")).build())
                 .build());
@@ -119,6 +121,15 @@ public class SideEffectBeanService {
                 "Failed to generate side-effect bean for '" + model.serviceName() + "' at '" + outputDir
                     + "': " + e.getMessage());
         }
+
+        if (PERSISTENCE_SERVICE_CLASS.equals(model.serviceClassName().canonicalName())) {
+            ClassName persistedTarget = persistenceMapping
+                .map(PersistenceRepresentationMapping::representationType)
+                .orElse(observedType instanceof ClassName cn ? cn : null);
+            if (persistedTarget != null) {
+                snapshotSqlAdapterGenerator.generateIfSupported(ctx, persistedTarget, packageName, role, outputDir);
+            }
+        }
     }
 
     private java.util.Optional<PersistenceRepresentationMapping> resolvePersistenceMapping(
@@ -134,10 +145,10 @@ public class SideEffectBeanService {
             return java.util.Optional.empty();
         }
         return PersistenceRepresentationMappingResolver.resolve(pipelineTemplate, domainType, ctx.getProcessingEnv())
-            .map(mapping -> new PersistenceRepresentationMapping(mapping.mapperType()));
+            .map(mapping -> new PersistenceRepresentationMapping(mapping.mapperType(), mapping.representationType()));
     }
 
-    private record PersistenceRepresentationMapping(ClassName mapperType) {
+    private record PersistenceRepresentationMapping(ClassName mapperType, ClassName representationType) {
     }
 
     private MethodSpec buildSideEffectConstructor(javax.lang.model.element.TypeElement pluginElement) {

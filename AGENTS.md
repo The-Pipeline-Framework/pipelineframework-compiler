@@ -23,6 +23,9 @@ discovery, semantic phases, validation, renderers, processor registration, and c
 - Do not load a TPF runtime implementation to compile an application.
 - Shared API, DSL, semantic model, runtime protocol, and representation-provider types are released dependencies.
   Do not mirror their source here.
+- Persistence snapshot compilation (ADR-0100) validates canonical immutable records and `@SnapshotTable` types via
+  `SnapshotSqlValidator` and emits zero-reflection `SnapshotSqlAdapter<T>` CDI beans plus `META-INF/pipeline/sql/*.sql`
+  DDL without inspecting JPA `@Entity` graphs or depending on Hibernate/JPA.
 
 ## Cross-repository system tests
 
