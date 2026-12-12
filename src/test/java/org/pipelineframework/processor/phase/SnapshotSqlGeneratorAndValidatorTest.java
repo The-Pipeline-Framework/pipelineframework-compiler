@@ -292,6 +292,96 @@ class SnapshotSqlGeneratorAndValidatorTest {
             "Expected error naming unusable @SnapshotId field 'tenantId', got: " + errors);
     }
 
+    @Test
+    void infersDecimalSchemaFromCustomColumnCodecAndRejectsUnsupportedWireType() throws Exception {
+        String money = """
+            package com.example.snap;
+
+            import java.math.BigDecimal;
+
+            public record Money(BigDecimal amount) {}
+            """;
+        String goodCodec = """
+            package com.example.snap;
+
+            import java.math.BigDecimal;
+            import java.util.Optional;
+            import org.pipelineframework.persistence.sql.ColumnCodec;
+            import org.pipelineframework.persistence.sql.SqlColumnType;
+
+            public final class MoneyAmountCodec implements ColumnCodec<Money, BigDecimal> {
+                @Override public Class<Money> domainType() { return Money.class; }
+                @Override public SqlColumnType sqlType() { return SqlColumnType.DECIMAL; }
+                @Override public Optional<BigDecimal> encode(Money value) {
+                    return value == null ? Optional.empty() : Optional.ofNullable(value.amount());
+                }
+            }
+            """;
+        String goodSnapshot = """
+            package com.example.snap;
+
+            import java.util.UUID;
+            import org.pipelineframework.persistence.annotation.SnapshotColumn;
+
+            public record PricedOrder(
+                UUID id,
+                @SnapshotColumn(codec = MoneyAmountCodec.class, nullable = false) Money amount
+            ) {}
+            """;
+
+        Path goodOut = tempDir.resolve("gen-good-codec");
+        List<String> goodErrors = runWithJavac(
+            Map.of(
+                "com/example/snap/Money.java", money,
+                "com/example/snap/MoneyAmountCodec.java", goodCodec,
+                "com/example/snap/PricedOrder.java", goodSnapshot),
+            "com.example.snap.PricedOrder",
+            goodOut);
+
+        assertTrue(goodErrors.isEmpty(), "Expected no errors for MoneyAmountCodec, got: " + goodErrors);
+        String adapter = Files.readString(goodOut.resolve("com/example/snap/PricedOrderSnapshotSqlAdapter.java"));
+        assertTrue(adapter.contains("SqlColumnType.DECIMAL"), "Adapter TABLE_SPEC should use SqlColumnType.DECIMAL");
+        String ddl = Files.readString(goodOut.resolve("META-INF/pipeline/sql/priced_order.sql"));
+        assertTrue(ddl.contains("\"amount\" NUMERIC NOT NULL"), "DDL should emit NUMERIC for BigDecimal codec: " + ddl);
+
+        String badCodec = """
+            package com.example.snap;
+
+            import java.util.Optional;
+            import org.pipelineframework.persistence.sql.ColumnCodec;
+            import org.pipelineframework.persistence.sql.SqlColumnType;
+
+            public final class BadObjectCodec implements ColumnCodec<Money, Object> {
+                @Override public Class<Money> domainType() { return Money.class; }
+                @Override public SqlColumnType sqlType() { return SqlColumnType.VARCHAR; }
+                @Override public Optional<Object> encode(Money value) { return Optional.ofNullable(value); }
+            }
+            """;
+        String badSnapshot = """
+            package com.example.snap;
+
+            import java.util.UUID;
+            import org.pipelineframework.persistence.annotation.SnapshotColumn;
+
+            public record BadPricedOrder(
+                UUID id,
+                @SnapshotColumn(codec = BadObjectCodec.class) Money amount
+            ) {}
+            """;
+
+        List<String> badErrors = runWithJavac(
+            Map.of(
+                "com/example/snap/Money.java", money,
+                "com/example/snap/BadObjectCodec.java", badCodec,
+                "com/example/snap/BadPricedOrder.java", badSnapshot),
+            "com.example.snap.BadPricedOrder",
+            tempDir.resolve("gen-bad-codec"));
+
+        assertFalse(badErrors.isEmpty());
+        assertTrue(badErrors.stream().anyMatch(msg -> msg.contains("Unsupported ColumnCodec wire type") && msg.contains("Object")),
+            "Expected unsupported wire type error, got: " + badErrors);
+    }
+
     private List<String> runWithJavac(
         Map<String, String> sources,
         String targetFqcn,

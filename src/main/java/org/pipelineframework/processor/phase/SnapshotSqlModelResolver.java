@@ -225,7 +225,8 @@ final class SnapshotSqlModelResolver {
         boolean nullable,
         int length,
         boolean json,
-        Optional<String> codecClassName
+        Optional<String> codecClassName,
+        Optional<TypeElement> codecType
     ) {
     }
 
@@ -254,7 +255,8 @@ final class SnapshotSqlModelResolver {
                 meta.nullable(),
                 meta.length(),
                 meta.json(),
-                meta.codecClassName()));
+                meta.codecClassName(),
+                meta.codecType()));
         }
         return result;
     }
@@ -340,7 +342,8 @@ final class SnapshotSqlModelResolver {
                     meta.nullable(),
                     meta.length(),
                     meta.json(),
-                    meta.codecClassName()));
+                    meta.codecClassName(),
+                    meta.codecType()));
             }
         }
         return List.copyOf(ordered.values());
@@ -456,8 +459,15 @@ final class SnapshotSqlModelResolver {
         List<String> errors
     ) {
         if (prop.codecClassName().isPresent()) {
-            String sqlType = prop.json() ? "JSONB" : "VARCHAR";
-            return Optional.of(new TypeResolution(sqlType, BindingKind.CUSTOM_CODEC, prop.codecClassName()));
+            Optional<String> codecSqlType = resolveCodecSqlType(
+                prop.codecClassName().get(),
+                prop.codecType().orElse(null),
+                prop.json(),
+                owner,
+                prop.propertyName(),
+                errors);
+            return codecSqlType.map(
+                sqlType -> new TypeResolution(sqlType, BindingKind.CUSTOM_CODEC, prop.codecClassName()));
         }
 
         TypeMirror type = prop.type();
@@ -550,13 +560,109 @@ final class SnapshotSqlModelResolver {
         return toSnakeCase(simpleName);
     }
 
+    private Optional<String> resolveCodecSqlType(
+        String codecFqcn,
+        TypeElement codecElement,
+        boolean json,
+        TypeElement owner,
+        String propertyName,
+        List<String> errors
+    ) {
+        if (codecElement == null) {
+            return Optional.of(json ? "JSONB" : "VARCHAR");
+        }
+        Optional<TypeMirror> wireTypeOpt = findColumnCodecWireType(codecElement, new HashSet<>());
+        if (wireTypeOpt.isEmpty()) {
+            errors.add("Invalid @SnapshotColumn(codec = " + codecFqcn + ") on '"
+                + owner.getQualifiedName() + "." + propertyName
+                + "': codec must implement " + COLUMN_CODEC_INTERFACE + "<T, S> with concrete wire type S.");
+            return Optional.empty();
+        }
+        TypeMirror wireType = wireTypeOpt.get();
+        Optional<String> mapped = mapCodecWireTypeToSqlType(wireType, json);
+        if (mapped.isEmpty()) {
+            errors.add("Unsupported ColumnCodec wire type '" + wireType + "' in '" + codecFqcn + "' on '"
+                + owner.getQualifiedName() + "." + propertyName
+                + "': encoded wire type S must map to a supported SQL column type"
+                + (json ? " (String when json = true)" : "") + ".");
+            return Optional.empty();
+        }
+        return mapped;
+    }
+
+    private static Optional<TypeMirror> findColumnCodecWireType(TypeElement element, Set<String> visited) {
+        if (element == null || !visited.add(element.getQualifiedName().toString())) {
+            return Optional.empty();
+        }
+        for (TypeMirror iface : element.getInterfaces()) {
+            if (iface.getKind() == TypeKind.DECLARED) {
+                DeclaredType declared = (DeclaredType) iface;
+                if (declared.asElement() instanceof TypeElement ifaceEl) {
+                    if (COLUMN_CODEC_INTERFACE.equals(ifaceEl.getQualifiedName().toString())) {
+                        List<? extends TypeMirror> args = declared.getTypeArguments();
+                        if (args != null && args.size() == 2) {
+                            return Optional.of(args.get(1));
+                        }
+                        return Optional.empty();
+                    }
+                    Optional<TypeMirror> nested = findColumnCodecWireType(ifaceEl, visited);
+                    if (nested.isPresent()) {
+                        return nested;
+                    }
+                }
+            }
+        }
+        TypeMirror superMirror = element.getSuperclass();
+        if (superMirror != null && superMirror.getKind() == TypeKind.DECLARED
+            && ((DeclaredType) superMirror).asElement() instanceof TypeElement superEl
+            && !"java.lang.Object".equals(superEl.getQualifiedName().toString())) {
+            return findColumnCodecWireType(superEl, visited);
+        }
+        return Optional.empty();
+    }
+
+    private static Optional<String> mapCodecWireTypeToSqlType(TypeMirror wireType, boolean json) {
+        if (wireType == null) {
+            return Optional.empty();
+        }
+        if (wireType.getKind() == TypeKind.ARRAY) {
+            ArrayType arrayType = (ArrayType) wireType;
+            if (!json && arrayType.getComponentType().getKind() == TypeKind.BYTE) {
+                return Optional.of("BYTEA");
+            }
+            return Optional.empty();
+        }
+        if (wireType.getKind() != TypeKind.DECLARED) {
+            return Optional.empty();
+        }
+        String fqcn = declaredQualifiedName(wireType);
+        if (json) {
+            return "java.lang.String".equals(fqcn) ? Optional.of("JSONB") : Optional.empty();
+        }
+        return switch (fqcn) {
+            case "java.util.UUID" -> Optional.of("UUID");
+            case "java.lang.String" -> Optional.of("VARCHAR");
+            case "java.lang.Boolean" -> Optional.of("BOOLEAN");
+            case "java.lang.Byte", "java.lang.Short" -> Optional.of("SMALLINT");
+            case "java.lang.Integer" -> Optional.of("INTEGER");
+            case "java.lang.Long" -> Optional.of("BIGINT");
+            case "java.lang.Float", "java.lang.Double" -> Optional.of("DOUBLE");
+            case "java.math.BigDecimal" -> Optional.of("DECIMAL");
+            case "java.time.Instant", "java.time.OffsetDateTime" -> Optional.of("TIMESTAMP_TZ");
+            case "java.time.LocalDateTime" -> Optional.of("TIMESTAMP");
+            case "java.time.LocalDate" -> Optional.of("DATE");
+            default -> Optional.empty();
+        };
+    }
+
     private record ColumnMeta(
         boolean explicitId,
         String columnName,
         boolean nullable,
         int length,
         boolean json,
-        Optional<String> codecClassName
+        Optional<String> codecClassName,
+        Optional<TypeElement> codecType
     ) {
     }
 
@@ -568,15 +674,19 @@ final class SnapshotSqlModelResolver {
             colAnn = findAnnotation(secondary, SNAPSHOT_COLUMN_ANNOTATION);
         }
         if (colAnn == null) {
-            return new ColumnMeta(explicitId, "", true, 0, false, Optional.empty());
+            return new ColumnMeta(explicitId, "", true, 0, false, Optional.empty(), Optional.empty());
         }
         String name = readStringMember(colAnn, "value");
         boolean nullable = readBooleanMember(colAnn, "nullable", true);
         int length = readIntMember(colAnn, "length", 0);
         boolean json = readBooleanMember(colAnn, "json", false);
-        Optional<String> codec = readClassMember(colAnn, "codec")
-            .filter(fqcn -> !"java.lang.Void".equals(fqcn) && !"void".equals(fqcn));
-        return new ColumnMeta(explicitId, name, nullable, length, json, codec);
+        Optional<TypeElement> codecType = readClassTypeElement(colAnn, "codec")
+            .filter(el -> {
+                String fqcn = el.getQualifiedName().toString();
+                return !"java.lang.Void".equals(fqcn) && !"void".equals(fqcn);
+            });
+        Optional<String> codec = codecType.map(el -> el.getQualifiedName().toString());
+        return new ColumnMeta(explicitId, name, nullable, length, json, codec, codecType);
     }
 
     private static boolean hasAnnotation(Element element, String annotationFqcn) {
@@ -612,11 +722,11 @@ final class SnapshotSqlModelResolver {
         return val instanceof Integer i ? i : fallback;
     }
 
-    private static Optional<String> readClassMember(AnnotationMirror mirror, String memberName) {
+    private static Optional<TypeElement> readClassTypeElement(AnnotationMirror mirror, String memberName) {
         Object val = readMemberValue(mirror, memberName);
-        if (val instanceof TypeMirror tm) {
-            String fqcn = declaredQualifiedName(tm);
-            return fqcn.isBlank() ? Optional.empty() : Optional.of(fqcn);
+        if (val instanceof TypeMirror tm && tm.getKind() == TypeKind.DECLARED
+            && ((DeclaredType) tm).asElement() instanceof TypeElement el) {
+            return Optional.of(el);
         }
         return Optional.empty();
     }
