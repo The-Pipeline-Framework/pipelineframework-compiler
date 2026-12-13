@@ -59,6 +59,10 @@ class DiscoveryPathResolver {
             }
         }
 
+        String moduleDir = options.get("pipeline.moduleDir");
+        if (moduleDir != null && !moduleDir.isBlank()) {
+            return Paths.get(moduleDir, "target", "generated-sources", "pipeline");
+        }
         return getDefaultGeneratedSourcesRoot();
     }
 

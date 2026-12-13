@@ -122,7 +122,9 @@ public class PipelineTargetResolutionPhase implements PipelineCompilationPhase {
         return !targets.contains(GenerationTarget.DEFERRED_COMPLETION_STEP)
             && !targets.contains(GenerationTarget.COMMAND_CLIENT_STEP)
             && !targets.contains(GenerationTarget.QUERY_CLIENT_STEP)
-            && !targets.contains(GenerationTarget.DYNAMIC_OPERATION_CLIENT_STEP);
+            && !targets.contains(GenerationTarget.DYNAMIC_OPERATION_CLIENT_STEP)
+            && !targets.contains(GenerationTarget.EXPRESSION_STEP)
+            && !targets.contains(GenerationTarget.PARALLEL_JOIN_STEP);
     }
 
     /**
@@ -178,6 +180,12 @@ public class PipelineTargetResolutionPhase implements PipelineCompilationPhase {
     private Set<GenerationTarget> resolveTargetsForModel(
             PipelineStepModel model,
             PipelineTransport transportMode) {
+        if (model.inlineExpression().isPresent()) {
+            return Set.of(GenerationTarget.EXPRESSION_STEP);
+        }
+        if (model.parallelContract().isPresent()) {
+            return Set.of(GenerationTarget.PARALLEL_JOIN_STEP);
+        }
         if (model.serviceClassName() != null
             && AWAIT_STEP_DESCRIPTOR_CLASS.equals(model.serviceClassName().canonicalName())) {
             return Set.of(GenerationTarget.DEFERRED_COMPLETION_STEP);

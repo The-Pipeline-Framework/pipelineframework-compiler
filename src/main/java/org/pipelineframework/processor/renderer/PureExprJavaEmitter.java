@@ -453,13 +453,6 @@ final class PureExprJavaEmitter {
     }
 
     static String javaVariantTypeName(String discriminator) {
-        String[] parts = discriminator.split("[^A-Za-z0-9]+");
-        StringBuilder sb = new StringBuilder();
-        for (String part : parts) {
-            if (!part.isEmpty()) {
-                sb.append(Character.toUpperCase(part.charAt(0))).append(part.substring(1));
-            }
-        }
-        return sb.toString();
+        return org.pipelineframework.processor.phase.NamingPolicy.canonicalUnionVariantClass(discriminator);
     }
 }

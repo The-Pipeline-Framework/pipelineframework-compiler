@@ -181,6 +181,9 @@ final class PipelineTypesProtoRenderer {
     static String protoType(PipelineTemplateTypeReference reference, PipelineTemplateTypeModel model) {
         PipelineTemplateTypeReference resolved = model.resolveAliases(reference);
         if (resolved instanceof PipelineTemplateTypeReference.Named named) { return named.name(); }
+        if (resolved instanceof PipelineTemplateTypeReference.MapType map) {
+            return "map<" + protoType(map.keyType(), model) + ", " + protoType(map.valueType(), model) + ">";
+        }
         String scalar = resolved.name();
         return switch (scalar) {
             case "bool", "int32", "int64" -> scalar;

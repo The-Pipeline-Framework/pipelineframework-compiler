@@ -1,13 +1,21 @@
 package org.pipelineframework.processor.phase;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 import com.squareup.javapoet.ClassName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.pipelineframework.config.expression.InlineRejectSpec;
+import org.pipelineframework.config.expression.InlineStepContract;
+import org.pipelineframework.config.expression.InlineStepKind;
+import org.pipelineframework.config.expression.PureExpr;
 import org.pipelineframework.config.template.PipelineTemplateRemoteTarget;
 import org.pipelineframework.config.template.PipelineTemplateStepExecution;
 import org.pipelineframework.processor.PipelineCompilationContext;
+import org.pipelineframework.processor.Jsr269SourceInventory;
 import org.pipelineframework.processor.ir.DeploymentRole;
 import org.pipelineframework.processor.ir.ExecutionMode;
 import org.pipelineframework.processor.ir.GenerationTarget;
@@ -26,6 +34,24 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
  * Public-contract tests for {@link PipelineTargetResolutionPhase}.
  */
 class PipelineTargetResolutionPhaseTest {
+
+    @ParameterizedTest
+    @EnumSource(PipelineTransport.class)
+    void retainsTheExpressionTargetAcrossTransportModes(PipelineTransport transport) throws Exception {
+        var context = new PipelineCompilationContext(null, Jsr269SourceInventory.empty());
+        var contract = InlineStepContract.of(InlineStepKind.GUARD, "input", "Input", "Input",
+            new PureExpr.BoolLit(true), Optional.of(new InlineRejectSpec("BAD_INPUT", new PureExpr.StringLit("invalid"))));
+        context.setTransportMode(transport);
+        context.setStepModels(List.of(step("Guard", DeploymentRole.ORCHESTRATOR_CLIENT).toBuilder()
+            .inlineExpression(Optional.of(contract))
+            .enabledTargets(Set.of(GenerationTarget.EXPRESSION_STEP))
+            .build()));
+
+        new PipelineTargetResolutionPhase().execute(context);
+
+        assertEquals(Set.of(GenerationTarget.EXPRESSION_STEP), context.getStepModels().getFirst().enabledTargets());
+        assertEquals(Set.of(GenerationTarget.EXPRESSION_STEP), context.getResolvedTargets());
+    }
 
     @Test
     void phaseHasExpectedName() {

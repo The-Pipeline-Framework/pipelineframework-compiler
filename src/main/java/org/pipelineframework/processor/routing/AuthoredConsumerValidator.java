@@ -2,6 +2,7 @@ package org.pipelineframework.processor.routing;
 
 import java.util.LinkedHashMap;
 import java.util.List;
+import org.pipelineframework.config.expression.InlineStepKind;
 import org.pipelineframework.config.template.PipelineTemplateConfig;
 import org.pipelineframework.config.template.PipelineTemplateDialect;
 import org.pipelineframework.config.template.PipelineTemplateStep;
@@ -22,6 +23,10 @@ public final class AuthoredConsumerValidator {
         var consumers = new LinkedHashMap<String, String>();
         var continuations = new LinkedHashMap<String, String>();
         for (var step : steps) {
+            // A guard validates the value and leaves its type available to the following consumer.
+            if (step.inlineExpression().filter(expression -> expression.kind() == InlineStepKind.GUARD).isPresent()) {
+                continue;
+            }
             var accepted = step.accepts().isEmpty() ? List.of(step.inputTypeName()) : step.accepts();
             var concrete = new java.util.TreeSet<String>();
             for (String type : accepted) {

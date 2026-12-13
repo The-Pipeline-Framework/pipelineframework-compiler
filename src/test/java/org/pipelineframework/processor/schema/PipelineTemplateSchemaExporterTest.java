@@ -182,7 +182,13 @@ class PipelineTemplateSchemaExporterTest {
         assertTrue(representationMapping.has("options"));
         assertTrue(representationMapping.getAsJsonObject("options").get("additionalProperties").getAsBoolean());
         JsonArray v3RecordFields = definitions.getAsJsonObject("v3RecordField").getAsJsonArray("oneOf");
-        assertEquals(3, v3RecordFields.size());
+        assertEquals(5, v3RecordFields.size());
+        String stringMapPattern = definitions.getAsJsonObject("v3StringMapFieldType").get("pattern").getAsString();
+        assertTrue(Pattern.matches(stringMapPattern, "map<string, string>"));
+        assertTrue(Pattern.matches(stringMapPattern, "map<string,string>"));
+        assertFalse(Pattern.matches(stringMapPattern, "map<string, Record>"));
+        assertFalse(Pattern.matches(stringMapPattern, "map<string, payload_ref>"));
+        assertFalse(Pattern.matches(stringMapPattern, "map<string, string>?"));
         JsonObject repeatedField = v3RecordFields.asList().stream().map(JsonElement::getAsJsonObject)
             .filter(field -> field.has("properties") && field.getAsJsonObject("properties").has("repeated"))
             .findFirst().orElseThrow();
