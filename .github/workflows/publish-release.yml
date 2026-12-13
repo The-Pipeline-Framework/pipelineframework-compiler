@@ -1,9 +1,12 @@
-name: Publish Maven Central Release
+name: Publish Maven Central Release (Standalone Hotfix)
 
 on:
-  push:
-    tags:
-      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing immutable release tag to publish standalone (for example v26.12.5)
+        required: true
+        type: string
 
 concurrency:
   group: compiler-central-release-publishing
@@ -14,6 +17,7 @@ permissions:
 
 env:
   TPF_CENSUS_ENABLED: "false"
+  RELEASE_TAG: ${{ inputs.release_tag }}
 
 jobs:
   publish:
@@ -22,7 +26,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ env.RELEASE_TAG }}
+          fetch-depth: 0
           persist-credentials: false
+      - name: Require release source merged into main
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
+          git merge-base --is-ancestor HEAD origin/main
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -35,7 +46,7 @@ jobs:
       - name: Require immutable release identity
         run: |
           VERSION="$(./mvnw -q help:evaluate -Dexpression=project.version -DforceStdout -Dmaven.repo.local="$GITHUB_WORKSPACE/.m2/repository")"
-          test "${GITHUB_REF_NAME#v}" = "$VERSION"
+          test "${RELEASE_TAG#v}" = "$VERSION"
           case "$VERSION" in *-SNAPSHOT) exit 1;; esac
       - name: Verify and publish
         run: |
@@ -51,4 +62,5 @@ jobs:
       - name: Create GitHub release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ env.RELEASE_TAG }}
           generate_release_notes: true
