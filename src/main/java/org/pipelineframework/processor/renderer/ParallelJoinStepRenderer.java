@@ -43,7 +43,9 @@ import org.pipelineframework.parallelism.OrderingRequirement;
 import org.pipelineframework.parallelism.ThreadSafety;
 import org.pipelineframework.processor.ir.GenerationTarget;
 import org.pipelineframework.processor.ir.PipelineStepModel;
+import org.pipelineframework.processor.ir.PipelineTransport;
 import org.pipelineframework.processor.phase.NamingPolicy;
+import org.pipelineframework.processor.util.ClientStepClassNames;
 import org.pipelineframework.processor.util.ResourceNameUtils;
 
 /**
@@ -126,17 +128,28 @@ public class ParallelJoinStepRenderer {
                 } else {
                     String stageOutName = String.valueOf(armStep.getOrDefault("output", arm.outputTypeName()));
                     ClassName stageOut = emitter.resolveJavaClass(stageOutName);
-                    String serviceClassStr = armStep.get("service") instanceof String s && !s.isBlank()
-                        ? s.trim()
-                        : ctx.pipelineBasePackage() + NamingPolicy.PIPELINE_PACKAGE_SUFFIX + "."
-                            + ResourceNameUtils.normalizeBaseName(toPascal(String.valueOf(armStep.get("name"))))
-                            + ("query".equals(stepKind) ? "QueryClientStep" : "Step");
-                    ClassName beanClass = ClassName.bestGuess(serviceClassStr);
+                    boolean query = "query".equals(stepKind);
+                    ClassName beanClass;
+                    if (query) {
+                        int stageIndex = stepIdx;
+                        PipelineStepModel queryModel = model.parallelQueries().stream()
+                            .filter(stage -> stage.armName().equals(arm.armName()) && stage.stageIndex() == stageIndex)
+                            .findFirst().orElseThrow(() -> new IllegalStateException(
+                                "Missing Query model for parallel arm '" + arm.armName() + "', stage " + stageIndex))
+                            .query();
+                        beanClass = ClassName.bestGuess(ClientStepClassNames.className(queryModel, PipelineTransport.LOCAL));
+                    } else {
+                        String serviceClass = armStep.get("service") instanceof String s && !s.isBlank()
+                            ? s.trim()
+                            : ctx.pipelineBasePackage() + NamingPolicy.PIPELINE_PACKAGE_SUFFIX + "."
+                                + ResourceNameUtils.normalizeBaseName(toPascal(String.valueOf(armStep.get("name")))) + "Step";
+                        beanClass = ClassName.bestGuess(serviceClass);
+                    }
                     String fieldName = "armBean" + (fieldCounter++);
                     injectedFields.add(FieldSpec.builder(beanClass, fieldName)
                         .addAnnotation(RuntimeSymbols.INJECT)
                         .build());
-                    String invokeMethod = "query".equals(stepKind) ? "applyOneToOne" : "process";
+                    String invokeMethod = query ? "applyOneToOne" : "process";
                     armMethod.addStatement("$T<$T> $L = $L.onItem().transformToUni(v -> $L.$L(v))",
                         RuntimeSymbols.UNI, stageOut, nextFlow, prevFlow, fieldName, invokeMethod);
                 }
