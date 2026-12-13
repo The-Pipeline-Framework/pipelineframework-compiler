@@ -36,6 +36,8 @@ import com.google.gson.JsonParser;
 import com.squareup.javapoet.ClassName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.pipelineframework.compiler.polyglot.PolyglotCompiler;
 import org.pipelineframework.config.expression.InlineAwaitProjectorContract;
 import org.pipelineframework.config.expression.InlineStepContract;
@@ -71,6 +73,7 @@ import org.pipelineframework.processor.parser.ParsedPipelineDefinitionCatalog;
 import org.pipelineframework.processor.parser.StepDefinitionParser;
 import org.pipelineframework.processor.phase.ModelExtractionPhase;
 import org.pipelineframework.processor.phase.PipelineRuntimeMappingPhase;
+import org.pipelineframework.processor.phase.PipelineTargetResolutionPhase;
 import org.pipelineframework.processor.renderer.CommandClientStepRenderer;
 import org.pipelineframework.processor.renderer.GenerationContext;
 import org.pipelineframework.processor.renderer.InlineAwaitProjectorRenderer;
@@ -895,8 +898,10 @@ class TplSlices2And3CompilerTest {
             "Expected step diagnostic for conflicting execution forms, got: " + errors);
     }
 
-    @Test
-    void localPipelineDefinitionsWithSameExpressionOrParallelStepNameQualifyGeneratedClasses() throws Exception {
+    @ParameterizedTest
+    @EnumSource(PipelineTransport.class)
+    void localPipelineDefinitionsWithSameExpressionOrParallelStepNameQualifyGeneratedClasses(
+            PipelineTransport transport) throws Exception {
         String tpl = """
             module com.example.multidef
             app "MultiDef" via rest on compute
@@ -952,16 +957,19 @@ class TplSlices2And3CompilerTest {
         ctx.setPipelineTemplateConfig(template);
         ctx.setStepDefinitions(catalog.rootSteps());
         ctx.setParsedPipelineDefinitionCatalog(catalog);
-        ctx.setTransportMode(PipelineTransport.REST);
+        ctx.setTransportMode(transport);
         new ModelExtractionPhase().execute(ctx);
+        new PipelineTargetResolutionPhase().execute(ctx);
 
         Map<String, String> parClassesByDef = new LinkedHashMap<>();
         Map<String, String> exprClassesByDef = new LinkedHashMap<>();
         for (PipelineStepModel m : ctx.getStepModels()) {
-            if (m.enabledTargets().contains(GenerationTarget.PARALLEL_JOIN_STEP)) {
+            if (m.parallelContract().isPresent()) {
+                assertEquals(Set.of(GenerationTarget.PARALLEL_JOIN_STEP), m.enabledTargets(), m.serviceName());
                 parClassesByDef.put(m.definition().logicalId(), ParallelJoinStepRenderer.classNameFor(m).canonicalName());
             }
-            if (m.enabledTargets().contains(GenerationTarget.EXPRESSION_STEP)) {
+            if (m.inlineExpression().isPresent()) {
+                assertEquals(Set.of(GenerationTarget.EXPRESSION_STEP), m.enabledTargets(), m.serviceName());
                 exprClassesByDef.put(m.definition().logicalId(), PureExpressionStepRenderer.classNameFor(m).canonicalName());
             }
         }
