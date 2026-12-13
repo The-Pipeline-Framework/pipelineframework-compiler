@@ -68,10 +68,8 @@ public class OrchestratorCliRenderer implements PipelineRenderer<OrchestratorBin
         ClassName counter = ClassName.get("io.micrometer.core.instrument", "Counter");
         ClassName timer = ClassName.get("io.micrometer.core.instrument", "Timer");
         ClassName timerSample = timer.nestedClass("Sample");
-        ClassName rpcMetrics = ClassName.get("org.pipelineframework.telemetry", "RpcMetrics");
+        ClassName rpcMetricsRecorder = ClassName.get("org.pipelineframework.telemetry", "RpcMetricsRecorder");
         ClassName telemetryFlush = ClassName.get("org.pipelineframework.telemetry", "TelemetryFlush");
-        ClassName grpcStatus = ClassName.get("io.grpc", "Status");
-        ClassName grpcStatusCode = grpcStatus.nestedClass("Code");
         ClassName objectIngestRunner = ClassName.get("org.pipelineframework.objectingest", "ObjectIngestRunner");
         ClassName objectIngestTelemetry = ClassName.get("org.pipelineframework.objectingest", "ObjectIngestTelemetry");
 
@@ -216,7 +214,7 @@ public class OrchestratorCliRenderer implements PipelineRenderer<OrchestratorBin
                 $T grpcTags = $T.of($S, $S, $S, $S, $S, $S);
                 $T sample = hasRegistry ? $T.start(registry) : null;
                 long startTime = System.nanoTime();
-                $T statusCode = $T.OK;
+                int statusCode = 0;
                 String grpcStatus = "0";
                 try {
                     if (orchestratorConfig.mode() == $T.QUEUE_ASYNC) {
@@ -229,7 +227,7 @@ public class OrchestratorCliRenderer implements PipelineRenderer<OrchestratorBin
                             .await().indefinitely();
                         $T status = waitForAsyncExecution(accepted.executionId(), $T.ofMinutes(asyncTimeoutMinutes));
                         if (status.status() != $T.SUCCEEDED) {
-                            statusCode = $T.UNKNOWN;
+                            statusCode = 2;
                             grpcStatus = "2";
                             System.err.println("Pipeline execution failed: " + status.status()
                                 + " " + sanitizeErrorMessage(status.errorMessage()));
@@ -244,11 +242,11 @@ public class OrchestratorCliRenderer implements PipelineRenderer<OrchestratorBin
                     System.out.println("Pipeline execution completed");
                     return $T.ExitCode.OK;
                 } catch (Exception e) {
-                    statusCode = $T.UNKNOWN;
+                    statusCode = 2;
                     grpcStatus = "2";
                     throw e;
                 } finally {
-                    $T.recordGrpcServer($S, $S, statusCode, System.nanoTime() - startTime);
+                    $T.recordServerCode($S, $S, statusCode, System.nanoTime() - startTime);
                     if (hasRegistry) {
                         $T allTags = grpcTags.and($S, grpcStatus);
                         $T.builder($S).baseUnit($S).tags(grpcTags).register(registry).increment();
@@ -283,18 +281,14 @@ public class OrchestratorCliRenderer implements PipelineRenderer<OrchestratorBin
                 "CLI",
                 timerSample,
                 timer,
-                grpcStatusCode,
-                grpcStatusCode,
                 orchestratorMode,
                 commandLine,
                 executionStatusDto,
                 duration,
                 executionStatus,
-                grpcStatusCode,
                 commandLine,
                 commandLine,
-                grpcStatusCode,
-                rpcMetrics,
+                rpcMetricsRecorder,
                 "OrchestratorService",
                 "Run",
                 tags,
