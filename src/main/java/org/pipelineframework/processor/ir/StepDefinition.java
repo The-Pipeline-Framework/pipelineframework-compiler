@@ -54,7 +54,8 @@ public record StepDefinition(
     Optional<ConnectorOperationSelection> connectorOperationSelection,
     Optional<DeferredCompletionDefinition> deferredCompletion,
     Optional<org.pipelineframework.config.expression.InlineStepContract> inlineExpression,
-    Optional<org.pipelineframework.config.parallel.ParallelForkJoinContract> parallelContract
+    Optional<org.pipelineframework.config.parallel.ParallelForkJoinContract> parallelContract,
+    List<ParallelQueryStage<StepDefinition>> parallelQueries
 ) {
     public StepDefinition {
         Objects.requireNonNull(name, "name");
@@ -69,6 +70,7 @@ public record StepDefinition(
         deferredCompletion = deferredCompletion == null ? Optional.empty() : deferredCompletion;
         inlineExpression = inlineExpression == null ? Optional.empty() : inlineExpression;
         parallelContract = parallelContract == null ? Optional.empty() : parallelContract;
+        parallelQueries = List.copyOf(parallelQueries);
         commandConfig = commandConfig == null ? Map.of() : Map.copyOf(commandConfig);
         queryConfig = queryConfig == null ? Map.of() : Map.copyOf(queryConfig);
         queryKeyFields = queryKeyFields == null ? List.of() : List.copyOf(queryKeyFields);
@@ -117,7 +119,7 @@ public record StepDefinition(
             duplicatePolicy, commandConfig, queryId, queryConfig, queryKeyFields, inboundMapper, outboundMapper,
             externalMapper, mapperFallback, inputType, outputType, streamingShapeHint, runOnVirtualThreads,
             accepts, terminal, pipelineReference, dynamicOperationSource, connectorOperationSelection,
-            deferredCompletion, Optional.empty(), Optional.empty());
+            deferredCompletion, Optional.empty(), Optional.empty(), List.of());
     }
 
     public static StepDefinition expression(
@@ -132,7 +134,7 @@ public record StepDefinition(
             null, null, null, Map.of(), null, Map.of(), List.of(), null, null, null,
             MapperFallbackMode.NONE, inputType, outputType, StreamingShape.UNARY_UNARY, false, accepts, terminal,
             Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(),
-            Optional.of(Objects.requireNonNull(contract, "contract")), Optional.empty());
+            Optional.of(Objects.requireNonNull(contract, "contract")), Optional.empty(), List.of());
     }
 
     public static StepDefinition parallel(
@@ -141,13 +143,14 @@ public record StepDefinition(
         ClassName outputType,
         List<String> accepts,
         boolean terminal,
-        org.pipelineframework.config.parallel.ParallelForkJoinContract contract
+        org.pipelineframework.config.parallel.ParallelForkJoinContract contract,
+        List<ParallelQueryStage<StepDefinition>> queries
     ) {
         return new StepDefinition(name, StepKind.PARALLEL, null, Optional.empty(), null,
             null, null, null, Map.of(), null, Map.of(), List.of(), null, null, null,
             MapperFallbackMode.NONE, inputType, outputType, StreamingShape.UNARY_UNARY, false, accepts, terminal,
             Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(),
-            Optional.empty(), Optional.of(Objects.requireNonNull(contract, "contract")));
+            Optional.empty(), Optional.of(Objects.requireNonNull(contract, "contract")), queries);
     }
 
     public StepExecutionShape executionShape() {
@@ -175,7 +178,7 @@ public record StepDefinition(
             inboundMapper, outboundMapper, externalMapper, mapperFallback, inputType, outputType,
             streamingShapeHint, runOnVirtualThreads, accepts, terminal, pipelineReference, dynamicOperationSource,
             Optional.of(Objects.requireNonNull(selection, "selection")), deferredCompletion,
-            inlineExpression, parallelContract);
+            inlineExpression, parallelContract, parallelQueries);
     }
 
     public StepDefinition withDeferredCompletion(DeferredCompletionDefinition completion) {
@@ -184,7 +187,7 @@ public record StepDefinition(
             inboundMapper, outboundMapper, externalMapper, mapperFallback, inputType, outputType,
             streamingShapeHint, runOnVirtualThreads, accepts, terminal, pipelineReference, dynamicOperationSource,
             connectorOperationSelection, Optional.of(Objects.requireNonNull(completion, "completion")),
-            inlineExpression, parallelContract);
+            inlineExpression, parallelContract, parallelQueries);
     }
 
     /** Convenience constructor for ordinary authored operations used by compiler tests. */

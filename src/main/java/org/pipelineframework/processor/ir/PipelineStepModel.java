@@ -1,6 +1,7 @@
 package org.pipelineframework.processor.ir;
 
 import java.util.HashSet;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
@@ -69,7 +70,8 @@ public record PipelineStepModel(
         boolean pagedSource,
         Optional<ObservationProjection> observationProjection,
         Optional<org.pipelineframework.config.expression.InlineStepContract> inlineExpression,
-        Optional<org.pipelineframework.config.parallel.ParallelForkJoinContract> parallelContract
+        Optional<org.pipelineframework.config.parallel.ParallelForkJoinContract> parallelContract,
+        List<ParallelQueryStage<PipelineStepModel>> parallelQueries
 ) {
     /** Compatibility constructor for steps without inline expression or parallel contracts. */
     public PipelineStepModel(
@@ -107,7 +109,7 @@ public record PipelineStepModel(
             orderingRequirement, threadSafety, delegateService, delegateMethodName, externalMapper,
             mapperFallbackMode, remoteExecution, serviceApiKind, reactiveReturnKind, aspectPosition, definition,
             connectorOperationSelection, dynamicOperationSelection, deferredCompletionSelection, pagedSource,
-            observationProjection, Optional.empty(), Optional.empty());
+            observationProjection, Optional.empty(), Optional.empty(), List.of());
     }
 
     /** Compatibility constructor for steps without a selected observation projection. */
@@ -140,7 +142,7 @@ public record PipelineStepModel(
         Optional<DeferredCompletionSelection> deferredCompletionSelection,
         boolean pagedSource
     ) {
-        this(serviceName, generatedName, servicePackage, serviceClassName, inputMapping, outputMapping, streamingShape, enabledTargets, executionMode, deploymentRole, sideEffect, cacheKeyGenerator, orderingRequirement, threadSafety, delegateService, delegateMethodName, externalMapper, mapperFallbackMode, remoteExecution, serviceApiKind, reactiveReturnKind, aspectPosition, definition, connectorOperationSelection, dynamicOperationSelection, deferredCompletionSelection, pagedSource, Optional.empty(), Optional.empty(), Optional.empty());
+        this(serviceName, generatedName, servicePackage, serviceClassName, inputMapping, outputMapping, streamingShape, enabledTargets, executionMode, deploymentRole, sideEffect, cacheKeyGenerator, orderingRequirement, threadSafety, delegateService, delegateMethodName, externalMapper, mapperFallbackMode, remoteExecution, serviceApiKind, reactiveReturnKind, aspectPosition, definition, connectorOperationSelection, dynamicOperationSelection, deferredCompletionSelection, pagedSource, Optional.empty(), Optional.empty(), Optional.empty(), List.of());
     }
 
     /** Returns this immutable semantic model with a provider-generated canonical facade as its service implementation. */
@@ -150,7 +152,7 @@ public record PipelineStepModel(
             orderingRequirement, threadSafety, delegateService, delegateMethodName, externalMapper, mapperFallbackMode,
             remoteExecution, serviceApiKind, reactiveReturnKind, aspectPosition, definition, connectorOperationSelection,
             dynamicOperationSelection, deferredCompletionSelection, pagedSource, observationProjection,
-            inlineExpression, parallelContract);
+            inlineExpression, parallelContract, parallelQueries);
     }
 
     /** Returns this model with the implementation contract exposed by a provider-generated facade. */
@@ -166,7 +168,7 @@ public record PipelineStepModel(
             orderingRequirement, threadSafety, delegateService, delegateMethodName, externalMapper, mapperFallbackMode,
             remoteExecution, facadeApiKind, facadeReturnKind, aspectPosition, definition, connectorOperationSelection,
             dynamicOperationSelection, deferredCompletionSelection, pagedSource, observationProjection,
-            inlineExpression, parallelContract);
+            inlineExpression, parallelContract, parallelQueries);
     }
 
     /**
@@ -389,6 +391,7 @@ public record PipelineStepModel(
     }
 
     public PipelineStepModel {
+        parallelQueries = List.copyOf(parallelQueries);
         java.util.Objects.requireNonNull(observationProjection, "observationProjection");
         if (observationProjection.isPresent() && (!sideEffect || streamingShape != StreamingShape.UNARY_UNARY)) {
             throw new IllegalArgumentException("Selected observation requires a unary side-effect step");
@@ -696,6 +699,7 @@ public record PipelineStepModel(
         private Optional<ObservationProjection> observationProjection = Optional.empty();
         private Optional<org.pipelineframework.config.expression.InlineStepContract> inlineExpression = Optional.empty();
         private Optional<org.pipelineframework.config.parallel.ParallelForkJoinContract> parallelContract = Optional.empty();
+        private List<ParallelQueryStage<PipelineStepModel>> parallelQueries = List.of();
 
         /**
          * Sets the service name.
@@ -1014,6 +1018,11 @@ public record PipelineStepModel(
             return this;
         }
 
+        public Builder parallelQueries(List<ParallelQueryStage<PipelineStepModel>> queries) {
+            this.parallelQueries = List.copyOf(queries);
+            return this;
+        }
+
         public Builder pagedSource(boolean value) {
             this.pagedSource = value;
             return this;
@@ -1072,7 +1081,7 @@ public record PipelineStepModel(
                 dynamicOperationSelection,
                 deferredCompletionSelection,
                 pagedSource, observationProjection,
-                inlineExpression, parallelContract);
+                inlineExpression, parallelContract, parallelQueries);
         }
     }
     
@@ -1111,7 +1120,7 @@ public record PipelineStepModel(
             dynamicOperationSelection,
             deferredCompletionSelection,
             pagedSource, observationProjection,
-            inlineExpression, parallelContract);
+            inlineExpression, parallelContract, parallelQueries);
     }
 
     /**
@@ -1157,6 +1166,7 @@ public record PipelineStepModel(
             .pagedSource(pagedSource)
             .observationProjection(observationProjection)
             .inlineExpression(inlineExpression)
-            .parallelContract(parallelContract);
+            .parallelContract(parallelContract)
+            .parallelQueries(parallelQueries);
     }
 }

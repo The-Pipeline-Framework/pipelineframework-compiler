@@ -51,6 +51,7 @@ import org.pipelineframework.connector.QueryOperationCardinality;
 import org.pipelineframework.processor.ir.MapperFallbackMode;
 import org.pipelineframework.processor.ir.ConnectorOperationSelection;
 import org.pipelineframework.processor.ir.DeferredCompletionDefinition;
+import org.pipelineframework.processor.ir.ParallelQueryStage;
 import org.pipelineframework.processor.ir.StepDefinition;
 import org.pipelineframework.processor.ir.StepExecutionShape;
 import org.pipelineframework.processor.ir.StepKind;
@@ -1136,7 +1137,10 @@ public class StepDefinitionParser {
                 return null;
             }
             var contract = org.pipelineframework.config.parallel.ParallelContractCodec.fromMap(parMap);
-            return StepDefinition.parallel(name, resolvedIn, resolvedOut, accepts, terminal, contract);
+            List<ParallelQueryStage<StepDefinition>> queries = parseParallelQueries(
+                contract, name, basePackage, version, v3JavaTypes, queryDefinitions, connectorBindings,
+                requireExactOperationTypes, definitionId);
+            return StepDefinition.parallel(name, resolvedIn, resolvedOut, accepts, terminal, contract, queries);
         }
 
         }
@@ -1265,6 +1269,49 @@ public class StepDefinitionParser {
             }
         }
         return Map.copyOf(bindings);
+    }
+
+    private List<ParallelQueryStage<StepDefinition>> parseParallelQueries(
+        org.pipelineframework.config.parallel.ParallelForkJoinContract contract,
+        String name,
+        String basePackage,
+        int version,
+        Optional<V3JavaTypeResolver> v3JavaTypes,
+        Map<String, QueryDefinition> queryDefinitions,
+        Map<String, ParsedConnectorBinding> connectorBindings,
+        boolean requireExactOperationTypes,
+        String definitionId
+    ) {
+        List<ParallelQueryStage<StepDefinition>> queries = new ArrayList<>();
+        for (var arm : contract.arms()) {
+            for (int index = 0; index < arm.steps().size(); index++) {
+                Map<String, Object> stage = arm.steps().get(index);
+                if (!"query".equalsIgnoreCase(getStringValue(stage, "kind"))) {
+                    continue;
+                }
+                String stageName = getStringValue(stage, "name");
+                var types = PipelineTemplateStepContractSyntax.normalize(stage, version, stageName);
+                Map<String, Object> java = new LinkedHashMap<>();
+                types.javaInput().or(() -> types.logicalInput()
+                    .flatMap(type -> v3JavaTypes.flatMap(resolver -> resolver.resolve(type)))
+                    .map(ClassName::canonicalName)).ifPresent(type -> java.put("input", type));
+                types.javaOutput().or(() -> types.logicalOutput()
+                    .flatMap(type -> v3JavaTypes.flatMap(resolver -> resolver.resolve(type)))
+                    .map(ClassName::canonicalName)).ifPresent(type -> java.put("output", type));
+                Map<String, Object> resolvedStage = new LinkedHashMap<>(stage);
+                resolvedStage.put("java", java);
+                StepDefinition query = parseStepDefinition(resolvedStage, basePackage, version, v3JavaTypes,
+                    queryDefinitions, connectorBindings, requireExactOperationTypes, definitionId);
+                if (query == null || query.connectorOperationSelection().isEmpty()
+                    || query.streamingShapeHint() != StreamingShape.UNARY_UNARY) {
+                    report(Diagnostic.Kind.ERROR, "Parallel step '" + name + "' arm '" + arm.armName()
+                        + "' requires a valid unary connector Query at stage '" + stageName + "'");
+                    throw new StepSkippedException();
+                }
+                queries.add(new ParallelQueryStage<>(arm.armName(), index, query));
+            }
+        }
+        return queries;
     }
 
     private Optional<NativeCommandSelection> validateNativeCommandBinding(

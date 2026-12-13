@@ -17,6 +17,7 @@ import org.pipelineframework.processor.ir.GenerationTarget;
 import org.pipelineframework.processor.ir.GrpcBinding;
 import org.pipelineframework.processor.ir.LocalBinding;
 import org.pipelineframework.processor.ir.PipelineStepModel;
+import org.pipelineframework.processor.ir.PipelineTransport;
 import org.pipelineframework.processor.ir.RestBinding;
 import org.pipelineframework.processor.renderer.BlockingReactiveBridgeRenderer;
 import org.pipelineframework.processor.renderer.GrpcServiceAdapterRenderer;
@@ -26,6 +27,8 @@ import org.pipelineframework.processor.renderer.AbstractFunctionHandlerRenderer;
 import org.pipelineframework.processor.renderer.DeferredCompletionStepRenderer;
 import org.pipelineframework.processor.renderer.CommandClientStepRenderer;
 import org.pipelineframework.processor.renderer.QueryClientStepRenderer;
+import org.pipelineframework.processor.renderer.Jsr269GenerationContext;
+import org.pipelineframework.processor.util.ClientStepClassNames;
 import org.pipelineframework.processor.util.ResourceNameUtils;
 import org.pipelineframework.processor.util.RoleMetadataGenerator;
 
@@ -203,6 +206,26 @@ class StepArtifactGenerationService {
                 }
                 case PARALLEL_JOIN_STEP -> {
                     DeploymentRole clientRole = resolveClientRole(model.deploymentRole());
+                    if (!model.parallelQueries().isEmpty()) {
+                        var armContext = Jsr269GenerationContext.create(
+                            ctx.getProcessingEnv(),
+                            pathResolver.resolveRoleOutputDir(ctx, clientRole),
+                            clientRole,
+                            enabledAspects,
+                            cacheKeyGenerator,
+                            descriptorSet,
+                            PipelineTransport.LOCAL,
+                            template.basePackage(),
+                            null,
+                            v3GeneratedDomainTypes,
+                            canonicalTypeModel);
+                        for (var stage : model.parallelQueries()) {
+                            PipelineStepModel query = stage.query();
+                            queryClientStepRenderer.render(query, armContext);
+                            roleMetadataGenerator.recordClassWithRole(
+                                ClientStepClassNames.className(query, PipelineTransport.LOCAL), clientRole.name());
+                        }
+                    }
                     var parallelRenderer = new org.pipelineframework.processor.renderer.ParallelJoinStepRenderer();
                     parallelRenderer.render(model, org.pipelineframework.processor.renderer.Jsr269GenerationContext.create(
                         ctx.getProcessingEnv(),

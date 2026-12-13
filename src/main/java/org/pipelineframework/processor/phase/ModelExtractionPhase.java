@@ -19,6 +19,7 @@ import org.pipelineframework.processor.PipelineCompilationPhase;
 import org.pipelineframework.processor.awaitable.AwaitStepTypeBindingResolver;
 import org.pipelineframework.processor.extractor.PipelineStepIRExtractor;
 import org.pipelineframework.processor.ir.*;
+import org.pipelineframework.processor.util.ClientStepClassNames;
 import org.pipelineframework.processor.composition.PipelineReference;
 import org.pipelineframework.processor.routing.DynamicOperationSelectionResolver;
 
@@ -479,6 +480,22 @@ public class ModelExtractionPhase implements PipelineCompilationPhase {
         ClassName generatedClass = ClassName.get(
             servicePackage + NamingPolicy.PIPELINE_PACKAGE_SUFFIX,
             org.pipelineframework.processor.util.ResourceNameUtils.normalizeBaseName(generatedName) + "ParallelJoinStep");
+        List<ParallelQueryStage<PipelineStepModel>> queries = stepDef.parallelQueries().stream().map(stage -> {
+            StepDefinition query = stage.query();
+            String queryId = definition.logicalId() + "#" + stepDef.name()
+                + ".par." + stage.armName() + "." + query.name();
+            String queryGeneratedName = ClientStepClassNames.stripTrailingService(generatedName)
+                + "ParallelQuery" + shortFingerprint(queryId) + "Service";
+            PipelineStepModel queryModel = createQueryStepModel(ctx, definition, query, ctxWarningLogger).toBuilder()
+                .definition(definition)
+                .serviceName(queryGeneratedName)
+                .generatedName(queryGeneratedName)
+                .servicePackage(servicePackage)
+                .connectorOperationSelection(query.connectorOperationSelection()
+                    .map(selection -> selection.withLinkedIdentity(definition, queryId)))
+                .build();
+            return new ParallelQueryStage<>(stage.armName(), stage.stageIndex(), queryModel);
+        }).toList();
         return new PipelineStepModel.Builder()
             .serviceName(serviceName)
             .generatedName(generatedName)
@@ -494,6 +511,7 @@ public class ModelExtractionPhase implements PipelineCompilationPhase {
             .orderingRequirement(OrderingRequirement.RELAXED)
             .threadSafety(ThreadSafety.SAFE)
             .parallelContract(stepDef.parallelContract())
+            .parallelQueries(queries)
             .build();
     }
 
