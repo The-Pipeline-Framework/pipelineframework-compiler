@@ -1,0 +1,20 @@
+# Managed by MokapotLabs/iac-github CodeQL policy.
+"jobs":
+  "analyze":
+    "permissions":
+      "contents": "read"
+      "security-events": "write"
+    "uses": "The-Pipeline-Framework/pipelineframework/.github/workflows/codeql.yml@de98bc091a50c2d5db79792beb1e8e7d972a33c8"
+    "with":
+      "targets": "[{\"build-mode\":\"none\",\"language\":\"actions\"},{\"build-mode\":\"manual\",\"java-version\":\"21\",\"language\":\"java-kotlin\",\"maven-root\":\".\"},{\"build-mode\":\"none\",\"language\":\"python\"}]"
+"name": "CodeQL"
+"on":
+  "pull_request":
+    "branches":
+    - "main"
+  "push":
+    "branches":
+    - "main"
+  "schedule":
+  - "cron": "34 4 * * 2"
+  "workflow_dispatch": {}
