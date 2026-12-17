@@ -1034,6 +1034,19 @@ public final class PipelineTemplateSchemaExporter {
       ],
       "additionalProperties": false
     },
+    "eventInputBoundary": {
+      "type": "object",
+      "properties": {
+        "using": { "type": "string", "minLength": 1 },
+        "event": { "type": "string", "minLength": 1 },
+        "eventVersion": { "type": "integer", "minimum": 1 },
+        "type": { "type": "string", "minLength": 1 },
+        "authenticator": { "$ref": "#/$defs/javaClassName" },
+        "idempotencyExtractor": { "$ref": "#/$defs/javaClassName" }
+      },
+      "required": ["using", "event", "type", "authenticator"],
+      "additionalProperties": false
+    },
     "pipelineInputBoundary": {
       "type": "object",
       "properties": {
@@ -1042,6 +1055,9 @@ public final class PipelineTemplateSchemaExporter {
         },
         "object": {
           "$ref": "#/$defs/objectInputBoundary"
+        },
+        "event": {
+          "$ref": "#/$defs/eventInputBoundary"
         },
         "from": {
           "type": "string",
@@ -1058,21 +1074,10 @@ public final class PipelineTemplateSchemaExporter {
           ],
           "not": {
             "anyOf": [
-              {
-                "required": [
-                  "object"
-                ]
-              },
-              {
-                "required": [
-                  "from"
-                ]
-              },
-              {
-                "required": [
-                  "emits"
-                ]
-              }
+              { "required": ["object"] },
+              { "required": ["event"] },
+              { "required": ["from"] },
+              { "required": ["emits"] }
             ]
           }
         },
@@ -1082,21 +1087,23 @@ public final class PipelineTemplateSchemaExporter {
           ],
           "not": {
             "anyOf": [
-              {
-                "required": [
-                  "subscription"
-                ]
-              },
-              {
-                "required": [
-                  "from"
-                ]
-              },
-              {
-                "required": [
-                  "emits"
-                ]
-              }
+              { "required": ["subscription"] },
+              { "required": ["event"] },
+              { "required": ["from"] },
+              { "required": ["emits"] }
+            ]
+          }
+        },
+        {
+          "required": [
+            "event"
+          ],
+          "not": {
+            "anyOf": [
+              { "required": ["subscription"] },
+              { "required": ["object"] },
+              { "required": ["from"] },
+              { "required": ["emits"] }
             ]
           }
         },
@@ -1107,16 +1114,9 @@ public final class PipelineTemplateSchemaExporter {
           ],
           "not": {
             "anyOf": [
-              {
-                "required": [
-                  "subscription"
-                ]
-              },
-              {
-                "required": [
-                  "object"
-                ]
-              }
+              { "required": ["subscription"] },
+              { "required": ["object"] },
+              { "required": ["event"] }
             ]
           }
         }

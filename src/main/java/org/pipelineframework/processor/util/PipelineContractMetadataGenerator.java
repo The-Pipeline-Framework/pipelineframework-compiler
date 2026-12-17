@@ -89,8 +89,10 @@ public class PipelineContractMetadataGenerator {
             && !ctx.getPipelineTemplateConfig().typeModel().contributedTypeIdentities().isEmpty();
         List<Map<String, Object>> importedDefinitions = importedDefinitions(ctx);
         List<Map<String, Object>> httpPayloadBoundaries = httpPayloadBoundaries(ctx);
+        Map<String, Object> inboundEvent = inboundEvent(ctx, effectiveConfig);
         int schemaVersion = composition.present() || placement.present() || hasContributedTypes || !importedDefinitions.isEmpty()
             || !capabilityImports.isEmpty() || !httpPayloadBoundaries.isEmpty() || !rootBoundary.isEmpty()
+            || !inboundEvent.isEmpty()
             ? 3 : canonicalTypes.isEmpty() ? 1 : 2;
         var contractWithoutHash = contractMetadata(schemaVersion, pipelineId,
             ctx.getPlatformMode() == null ? "COMPUTE" : ctx.getPlatformMode().name(),
@@ -110,6 +112,9 @@ public class PipelineContractMetadataGenerator {
             contractWithoutHash.put("capabilityImports", capabilityImports);
             if (!httpPayloadBoundaries.isEmpty()) {
                 contractWithoutHash.put("httpPayloadBoundaries", httpPayloadBoundaries);
+            }
+            if (!inboundEvent.isEmpty()) {
+                contractWithoutHash.put("inboundEvent", inboundEvent);
             }
         }
         contractWithoutHash.put("capabilities", capabilities());
@@ -280,6 +285,30 @@ public class PipelineContractMetadataGenerator {
         var pipelineTemplate = ctx.getPipelineTemplateConfig();
         return pipelineTemplate != null
             && !pipelineTemplate.httpPayloads().isEmpty();
+    }
+
+    private Map<String, Object> inboundEvent(PipelineCompilationContext ctx, PipelineYamlConfig effectiveConfig) {
+        var template = ctx.getPipelineTemplateConfig();
+        var event = template != null && template.input() != null ? template.input().event() : null;
+        if (event == null) {
+            return Map.of();
+        }
+        Map<String, Object> value = new LinkedHashMap<>();
+        value.put("binding", event.using());
+        value.put("eventId", event.event());
+        value.put("eventVersion", event.eventVersion());
+        value.put("canonicalType", event.type());
+        value.put("authenticator", event.authenticator());
+        event.idempotencyExtractor().ifPresent(extractor -> value.put("idempotencyExtractor", extractor));
+        value.put("route", "/pipeline/events/" + event.using() + "/" + event.event());
+        if (effectiveConfig != null && effectiveConfig.connectors() != null) {
+            var connector = effectiveConfig.connectors().get(event.using());
+            if (connector != null) {
+                value.put("provider", connector.provider());
+                value.put("providerVersion", connector.version());
+            }
+        }
+        return immutableSortedMap(value);
     }
 
     private List<Map<String, Object>> importedDefinitions(PipelineCompilationContext ctx) {
