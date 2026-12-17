@@ -31,13 +31,24 @@ public class InboundEventHandlerRenderer {
         GenerationContext ctx
     ) throws IOException {
         Objects.requireNonNull(binding, "orchestrator binding");
+        return render(binding.basePackage(), eventConfig, connectorBinding, canonicalInputType, ctx);
+    }
+
+    public ClassName render(
+        String basePackage,
+        PipelineEventInputConfig eventConfig,
+        PipelineYamlConnectorBinding connectorBinding,
+        TypeName canonicalInputType,
+        GenerationContext ctx
+    ) throws IOException {
+        Objects.requireNonNull(basePackage, "basePackage");
         Objects.requireNonNull(eventConfig, "eventConfig");
         Objects.requireNonNull(connectorBinding, "connectorBinding");
         Objects.requireNonNull(canonicalInputType, "canonicalInputType");
         Objects.requireNonNull(ctx, "generation context");
 
         ClassName generatedType = ClassName.get(
-            binding.basePackage() + ".orchestrator.service", "PipelineInboundEventHandler");
+            basePackage + ".orchestrator.service", "PipelineInboundEventHandler");
         ClassName handlerInterface = ClassName.get("org.pipelineframework.event", "InboundEventHandler");
         ClassName selectionType = ClassName.get("org.pipelineframework.event", "InboundEventSelection");
         ClassName bindingNameType = ClassName.get("org.pipelineframework.connector", "ConnectorBindingName");
