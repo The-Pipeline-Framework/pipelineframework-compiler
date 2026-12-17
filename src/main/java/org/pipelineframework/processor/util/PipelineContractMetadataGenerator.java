@@ -792,11 +792,19 @@ public class PipelineContractMetadataGenerator {
                 value.put("commandAcknowledgementTypeId", typeId(model.outboundDomainType()));
             }
             var operation = callback.operation();
-            value.put("callback", Map.of("name", callback.descriptor().id(), "binding", operation.binding().value(),
-                "provider", operation.operation().providerId().value(), "providerVersion", operation.providerMajorVersion(),
-                "operation", operation.operation().operationId(), "operationVersion", operation.operation().majorVersion(),
-                "required", callback.descriptor().required(), "contextType", typeId(model.inputMapping().domainType()),
-                "endpointResolver", callback.endpointResolver().canonicalName(), "authenticator", callback.authenticator().canonicalName()));
+            Map<String, Object> callbackMetadata = new LinkedHashMap<>();
+            callbackMetadata.put("name", callback.descriptor().id());
+            callbackMetadata.put("binding", operation.binding().value());
+            callbackMetadata.put("provider", operation.operation().providerId().value());
+            callbackMetadata.put("providerVersion", operation.providerMajorVersion());
+            callbackMetadata.put("operation", operation.operation().operationId());
+            callbackMetadata.put("operationVersion", operation.operation().majorVersion());
+            callbackMetadata.put("required", callback.descriptor().required());
+            callbackMetadata.put("contextType", typeId(model.inputMapping().domainType()));
+            callback.endpointResolver().ifPresent(resolver ->
+                callbackMetadata.put("endpointResolver", resolver.canonicalName()));
+            callbackMetadata.put("authenticator", callback.authenticator().canonicalName());
+            value.put("callback", immutableSortedMap(callbackMetadata));
         });
         value.put("transportType", completion.transportType());
         Map<String, Object> canonicalTransportConfig = immutableSortedMap(completion.transportConfig());

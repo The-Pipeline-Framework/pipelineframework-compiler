@@ -36,13 +36,19 @@ final class AwaitRuntimeDescriptorMetadata {
         }
         var callback = completion.callback().orElseThrow();
         var selected = callback.operation();
-        value.put("callbackContract", java.util.Collections.unmodifiableMap(new java.util.TreeMap<>(Map.of(
-            "binding", selected.binding().value(), "provider", selected.operation().providerId().value(),
-            "providerVersion", selected.providerMajorVersion(), "operation", selected.operation().operationId(),
-            "operationVersion", selected.operation().majorVersion(), "callback", callback.descriptor().id(),
-            "payloadType", callback.descriptor().typeContract().inputType(),
-            "endpointResolver", callback.endpointResolver().canonicalName(),
-            "authenticator", callback.authenticator().canonicalName(), "required", callback.descriptor().required()))));
+        Map<String, Object> callbackContract = new LinkedHashMap<>();
+        callbackContract.put("binding", selected.binding().value());
+        callbackContract.put("provider", selected.operation().providerId().value());
+        callbackContract.put("providerVersion", selected.providerMajorVersion());
+        callbackContract.put("operation", selected.operation().operationId());
+        callbackContract.put("operationVersion", selected.operation().majorVersion());
+        callbackContract.put("callback", callback.descriptor().id());
+        callbackContract.put("payloadType", callback.descriptor().typeContract().inputType());
+        callback.endpointResolver().ifPresent(resolver ->
+            callbackContract.put("endpointResolver", resolver.canonicalName()));
+        callbackContract.put("authenticator", callback.authenticator().canonicalName());
+        callbackContract.put("required", callback.descriptor().required());
+        value.put("callbackContract", java.util.Collections.unmodifiableMap(new java.util.TreeMap<>(callbackContract)));
         return java.util.Collections.unmodifiableMap(new java.util.TreeMap<>(value));
     }
 

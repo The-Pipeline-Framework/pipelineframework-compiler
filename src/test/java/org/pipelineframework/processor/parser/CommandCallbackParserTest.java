@@ -59,7 +59,20 @@ class CommandCallbackParserTest {
         var completion = step.deferredCompletion().orElseThrow();
         assertEquals("Accepted", completion.operationOutputType());
         assertEquals("completed", completion.callback().orElseThrow().name());
+        assertTrue(completion.callback().orElseThrow().endpointResolverClass().isPresent());
         assertEquals("jobs", step.connectorOperationSelection().orElseThrow().binding().value());
+        assertTrue(result.errors().isEmpty(), result.errors().toString());
+    }
+
+    @Test
+    void acceptsStaticBrokerReplyCallbackWithoutEndpointResolver() throws Exception {
+        String withoutResolver = YAML.replace("        endpointResolver: com.example.EndpointResolver\n", "");
+        var result = parse(withoutResolver);
+        assertEquals(1, result.steps().size(), result.errors().toString());
+        var callback = result.steps().getFirst().deferredCompletion().orElseThrow().callback().orElseThrow();
+        assertEquals("completed", callback.name());
+        assertTrue(callback.endpointResolverClass().isEmpty());
+        assertEquals("com.example.Authenticator", callback.authenticatorClass().canonicalName());
         assertTrue(result.errors().isEmpty(), result.errors().toString());
     }
 

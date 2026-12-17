@@ -2034,7 +2034,7 @@ public final class PipelineTemplateSchemaExporter {
             "endpointResolver": { "$ref": "#/$defs/javaClassName" },
             "authenticator": { "$ref": "#/$defs/javaClassName" }
           },
-          "required": ["name", "endpointResolver", "authenticator"],
+          "required": ["name", "authenticator"],
           "additionalProperties": false
         },
         "completion": {

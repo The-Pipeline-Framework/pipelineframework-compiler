@@ -85,11 +85,19 @@ public record DeferredCompletionDefinition(
         }
     }
 
-    public record ConnectorCallbackDefinition(String name, ClassName endpointResolverClass, ClassName authenticatorClass)
-        implements InitiationDefinition {
+    public record ConnectorCallbackDefinition(
+        String name,
+        Optional<ClassName> endpointResolverClass,
+        ClassName authenticatorClass
+    ) implements InitiationDefinition {
+        public ConnectorCallbackDefinition(String name, ClassName endpointResolverClass, ClassName authenticatorClass) {
+            this(name, Optional.of(Objects.requireNonNull(endpointResolverClass, "callback.endpointResolver")),
+                authenticatorClass);
+        }
+
         public ConnectorCallbackDefinition {
             name = org.pipelineframework.connector.ConnectorProviderId.of(name).value();
-            Objects.requireNonNull(endpointResolverClass, "callback.endpointResolver");
+            endpointResolverClass = Objects.requireNonNull(endpointResolverClass, "callback.endpointResolver");
             Objects.requireNonNull(authenticatorClass, "callback.authenticator");
         }
     }

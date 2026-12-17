@@ -89,7 +89,10 @@ public final class AwaitStepTypeBindingResolver {
         V3JavaTypeResolver javaTypes = new V3JavaTypeResolver(config);
         if (completion.callback().isPresent()) {
             var callback = completion.callback().orElseThrow();
-            if (!validateCallbackBean(ctx, step.name(), callback.endpointResolverClass(), "ProviderCallbackEndpointResolver")
+            boolean resolverValid = callback.endpointResolverClass()
+                .map(resolver -> validateCallbackBean(ctx, step.name(), resolver, "ProviderCallbackEndpointResolver"))
+                .orElse(true);
+            if (!resolverValid
                 || !validateCallbackBean(ctx, step.name(), callback.authenticatorClass(), "ProviderCallbackAuthenticator")) {
                 return Optional.empty();
             }

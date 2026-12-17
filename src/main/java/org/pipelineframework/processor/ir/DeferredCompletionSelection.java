@@ -93,13 +93,23 @@ public record DeferredCompletionSelection(
     public record ResolvedConnectorCallback(
         org.pipelineframework.connector.ConnectorOperationCallbackDescriptor descriptor,
         ConnectorOperationSelection operation,
-        ClassName endpointResolver,
+        Optional<ClassName> endpointResolver,
         ClassName authenticator
     ) {
+        public ResolvedConnectorCallback(
+            org.pipelineframework.connector.ConnectorOperationCallbackDescriptor descriptor,
+            ConnectorOperationSelection operation,
+            ClassName endpointResolver,
+            ClassName authenticator
+        ) {
+            this(descriptor, operation,
+                Optional.of(Objects.requireNonNull(endpointResolver, "endpointResolver")), authenticator);
+        }
+
         public ResolvedConnectorCallback {
             Objects.requireNonNull(descriptor, "descriptor");
             Objects.requireNonNull(operation, "operation");
-            Objects.requireNonNull(endpointResolver, "endpointResolver");
+            endpointResolver = Objects.requireNonNull(endpointResolver, "endpointResolver");
             Objects.requireNonNull(authenticator, "authenticator");
         }
     }
