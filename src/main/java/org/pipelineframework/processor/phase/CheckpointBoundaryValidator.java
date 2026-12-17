@@ -50,9 +50,10 @@ final class CheckpointBoundaryValidator {
         List<PipelineTemplateStep> steps = templateConfig.steps() == null ? List.of() : templateConfig.steps();
         boolean hasInputSubscription = templateConfig.input() != null && templateConfig.input().subscription() != null;
         boolean hasObjectInput = templateConfig.input() != null && templateConfig.input().object() != null;
+        boolean hasEventInput = templateConfig.input() != null && templateConfig.input().event() != null;
         boolean hasOutputCheckpoint = templateConfig.output() != null && templateConfig.output().checkpoint() != null;
         boolean hasObjectOutput = templateConfig.output() != null && templateConfig.output().object() != null;
-        if (!hasInputSubscription && !hasObjectInput && !hasOutputCheckpoint && !hasObjectOutput) {
+        if (!hasInputSubscription && !hasObjectInput && !hasEventInput && !hasOutputCheckpoint && !hasObjectOutput) {
             return;
         }
         if ((hasInputSubscription || hasOutputCheckpoint)
@@ -75,6 +76,9 @@ final class CheckpointBoundaryValidator {
         if (hasObjectInput) {
             validateObjectInput(templateConfig, processingEnv);
         }
+        if (hasEventInput) {
+            validateEventInput(templateConfig, processingEnv);
+        }
         if (hasObjectOutput) {
             validateObjectOutput(templateConfig, processingEnv);
         }
@@ -84,6 +88,46 @@ final class CheckpointBoundaryValidator {
         }
         if (diagnostics != null && hasOutputCheckpoint) {
             diagnostics.note("Checkpoint publication enabled for publication '" + publication + "'");
+        }
+    }
+
+    private void validateEventInput(PipelineTemplateConfig templateConfig, ProcessingEnvironment processingEnv) {
+        var event = templateConfig.input().event();
+        String firstStepInput = templateConfig.steps().getFirst().inputTypeName();
+        if (firstStepInput != null && !firstStepInput.isBlank() && !typeMatches(firstStepInput, event.type())) {
+            throw new IllegalStateException("input.event.type '" + event.type()
+                + "' must match first pipeline step input '" + firstStepInput + "'");
+        }
+        if (processingEnv == null) {
+            return;
+        }
+        validateInterfaceImplementation(
+            event.authenticator(),
+            "org.pipelineframework.connector.InboundEventAuthenticator",
+            "input.event.authenticator",
+            processingEnv);
+        event.idempotencyExtractor().ifPresent(extractor -> validateInterfaceImplementation(
+            extractor,
+            "org.pipelineframework.connector.InboundEventIdempotencyExtractor",
+            "input.event.idempotencyExtractor",
+            processingEnv));
+    }
+
+    private void validateInterfaceImplementation(
+        String className,
+        String interfaceName,
+        String field,
+        ProcessingEnvironment processingEnv
+    ) {
+        var typeElement = processingEnv.getElementUtils().getTypeElement(className);
+        var ifaceElement = processingEnv.getElementUtils().getTypeElement(interfaceName);
+        if (typeElement == null || ifaceElement == null) {
+            throw new IllegalStateException(field + " type not found: " + className);
+        }
+        if (!processingEnv.getTypeUtils().isAssignable(
+            typeElement.asType(),
+            processingEnv.getTypeUtils().erasure(ifaceElement.asType()))) {
+            throw new IllegalStateException(field + " '" + className + "' must implement " + interfaceName);
         }
     }
 

@@ -531,6 +531,55 @@ public class PipelineGenerationPhase implements PipelineCompilationPhase {
                 throw new RuntimeException(message, e);
             }
         }
+        if (pipelineTemplate.input() != null && pipelineTemplate.input().event() != null) {
+            var eventConfig = pipelineTemplate.input().event();
+            var effectiveConfig = ctx.getEffectivePipelineConfig();
+            var connectorBinding = effectiveConfig == null
+                ? null
+                : effectiveConfig.connectors().get(eventConfig.using());
+            if (connectorBinding == null) {
+                String message = "input.event.using '" + eventConfig.using()
+                    + "' does not match any declared connector binding in connectors:";
+                ctx.getCompilerDiagnostics().error(message);
+                throw new IllegalStateException(message);
+            }
+            var manifestCatalog = org.pipelineframework.connector.ConnectorProviderManifestLoader.load(
+                org.pipelineframework.connector.ConnectorProviderManifestLoader.metadataClassLoader(
+                    PipelineGenerationPhase.class));
+            var providerId = org.pipelineframework.connector.ConnectorProviderId.of(connectorBinding.provider());
+            if (manifestCatalog.providers().stream().anyMatch(p -> p.provider().id().equals(providerId))) {
+                var descriptor = manifestCatalog.requireInboundEvent(
+                    providerId, connectorBinding.version(), eventConfig.event(), eventConfig.eventVersion());
+                if (!descriptor.typeContract().inputType().equals(eventConfig.type())) {
+                    String message = "input.event.type '" + eventConfig.type()
+                        + "' does not match manifest inbound event type '" + descriptor.typeContract().inputType() + "'";
+                    ctx.getCompilerDiagnostics().error(message);
+                    throw new IllegalStateException(message);
+                }
+            }
+            GenerationContext handlerContext = org.pipelineframework.processor.renderer.Jsr269GenerationContext.create(
+                ctx.getProcessingEnv(),
+                generationPathResolver.resolveRoleOutputDir(ctx, DeploymentRole.PIPELINE_SERVER),
+                DeploymentRole.PIPELINE_SERVER,
+                Set.of(),
+                cacheKeyGenerator,
+                descriptorSet);
+            try {
+                TypeName entryInputType = ctx.getStepModels().isEmpty()
+                    ? ClassName.get(pipelineTemplate.basePackage() + ".domain", eventConfig.type())
+                    : ctx.getStepModels().getFirst().inboundDomainType();
+                ClassName generatedClass = new org.pipelineframework.processor.renderer.InboundEventHandlerRenderer().render(
+                    orchestratorBinding, eventConfig, connectorBinding, entryInputType, handlerContext);
+                roleMetadataGenerator.recordClassWithRole(generatedClass, DeploymentRole.PIPELINE_SERVER.name());
+            } catch (IOException | RuntimeException e) {
+                String message = "Failed to generate inbound event handler in base package '"
+                    + pipelineTemplate.basePackage()
+                    + "': "
+                    + e.getMessage();
+                ctx.getCompilerDiagnostics().error(message);
+                throw new RuntimeException(message, e);
+            }
+        }
     }
 
     /**
