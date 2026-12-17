@@ -2459,14 +2459,24 @@ public class StepDefinitionParser {
         if (callbackMode) {
             if (!"signedResumeToken".equals(strategy) || completion.isEmpty()
                 || !(awaitMap.get("callback") instanceof Map<?, ?> callback)
-                || !callback.keySet().equals(Set.of("name", "endpointResolver", "authenticator"))) {
+                || !Set.of("name", "endpointResolver", "authenticator").containsAll(callback.keySet())
+                || !callback.containsKey("name")
+                || !callback.containsKey("authenticator")) {
                 report(Diagnostic.Kind.ERROR, "Step '" + stepName
-                    + "': callback requires signedResumeToken, completion projector, name, endpointResolver and authenticator");
+                    + "': callback requires signedResumeToken, completion projector, name and authenticator");
                 throw new StepSkippedException();
             }
-            ClassName resolver = parseClassName(stringValue(callback.get("endpointResolver")));
+            Optional<ClassName> resolver = Optional.empty();
+            if (callback.containsKey("endpointResolver")) {
+                ClassName parsedResolver = parseClassName(stringValue(callback.get("endpointResolver")));
+                if (parsedResolver == null) {
+                    report(Diagnostic.Kind.ERROR, "Step '" + stepName + "': invalid callback endpointResolver bean class");
+                    throw new StepSkippedException();
+                }
+                resolver = Optional.of(parsedResolver);
+            }
             ClassName authenticator = parseClassName(stringValue(callback.get("authenticator")));
-            if (resolver == null || authenticator == null
+            if (authenticator == null
                 || !(callback.get("name") instanceof String callbackName) || callbackName.isBlank()) {
                 report(Diagnostic.Kind.ERROR, "Step '" + stepName + "': invalid callback name or bean class");
                 throw new StepSkippedException();

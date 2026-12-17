@@ -218,7 +218,7 @@ public final class OperationRepresentationGenerationPhase implements PipelineCom
         String role
     ) {
         if (ctx.getProcessingEnv().getElementUtils().getTypeElement(type) == null) {
-            throw new IllegalStateException("HTTP operation mapping '" + value.mappingKey()
+            throw new IllegalStateException("Connector operation mapping '" + value.mappingKey()
                 + "' cannot resolve " + role + " '" + type + "'");
         }
     }
@@ -237,7 +237,7 @@ public final class OperationRepresentationGenerationPhase implements PipelineCom
                 domain.asType())
             || !ctx.getProcessingEnv().getTypeUtils().isSameType(pair.orElseThrow().getTypeArguments().get(1),
                 external.asType())) {
-            throw new IllegalStateException("HTTP operation mapping '" + value.mappingKey() + "' requires mapper '"
+            throw new IllegalStateException("Connector operation mapping '" + value.mappingKey() + "' requires mapper '"
                 + value.mapperType().orElseThrow() + "' to implement exact Mapper<"
                 + value.canonicalType().targetTypeName() + ", " + value.representationType().orElseThrow() + ">");
         }

@@ -208,9 +208,16 @@ public class CommandClientStepRenderer {
                     || (transportMode == PipelineTransport.REST && normalizedOutput) ? ""
                 : transportMode == PipelineTransport.REST ? ".map(outputMapper::toExternal)"
                 : normalizedOutput ? ".map(outputMapper::toGrpc)" : ".map(outputMapper::toDtoToGrpc)";
-            body.addStatement("return deferredCompletion.<$T, $T>execute(completion, commandInput, endpointResolver, "
-                    + "callback -> support.<$T, $T>execute($L, commandIdGenerator, commandInput, callback))$L",
-                domainInputType, domainOutputType, domainInputType, model.outboundDomainType(), descriptor, outputConversion);
+            var callback = model.deferredCompletionSelection().orElseThrow().callback().orElseThrow();
+            if (callback.endpointResolver().isPresent()) {
+                body.addStatement("return deferredCompletion.<$T, $T>execute(completion, commandInput, endpointResolver, "
+                        + "callback -> support.<$T, $T>execute($L, commandIdGenerator, commandInput, callback))$L",
+                    domainInputType, domainOutputType, domainInputType, model.outboundDomainType(), descriptor, outputConversion);
+            } else {
+                body.addStatement("return deferredCompletion.<$T, $T>execute(completion, commandInput, "
+                        + "callback -> support.<$T, $T>execute($L, commandIdGenerator, commandInput, callback))$L",
+                    domainInputType, domainOutputType, domainInputType, model.outboundDomainType(), descriptor, outputConversion);
+            }
             return body.build();
         }
         if (transportMode == PipelineTransport.LOCAL) {
@@ -249,15 +256,19 @@ public class CommandClientStepRenderer {
             .addField(FieldSpec.builder(ClassName.get("org.pipelineframework.awaitable", "CommandDeferredCompletionSupport"),
                 "deferredCompletion").addAnnotation(RuntimeSymbols.INJECT).build())
             .addField(FieldSpec.builder(ClassName.get("org.pipelineframework.awaitable", "AwaitCompletionDescriptorRegistry"),
-                "completionRegistry").addAnnotation(RuntimeSymbols.INJECT).build())
-            .addField(FieldSpec.builder(callback.endpointResolver(), "endpointResolver")
-                .addAnnotation(RuntimeSymbols.INJECT).build())
-            .addField(FieldSpec.builder(callback.authenticator(), "authenticator")
+                "completionRegistry").addAnnotation(RuntimeSymbols.INJECT).build());
+        callback.endpointResolver().ifPresent(resolver ->
+            type.addField(FieldSpec.builder(resolver, "endpointResolver")
+                .addAnnotation(RuntimeSymbols.INJECT).build()));
+        type.addField(FieldSpec.builder(callback.authenticator(), "authenticator")
                 .addAnnotation(RuntimeSymbols.INJECT).build())
             .addField(FieldSpec.builder(descriptorType, "completion", Modifier.PRIVATE).build());
+        CodeBlock endpointResolverArg = callback.endpointResolver()
+            .map(resolver -> CodeBlock.of("$S", resolver.canonicalName()))
+            .orElseGet(() -> CodeBlock.of("$T.empty()", Optional.class));
         CodeBlock callbackSelection = CodeBlock.of(
             "new $T($T.of($S), new $T($T.of($S), $S, $T.COMMAND, $L), $L, "
-                + "new $T($S, new $T($S, $T.empty()), $L), $S, $S)",
+                + "new $T($S, new $T($S, $T.empty()), $L), $L, $S)",
             ClassName.get("org.pipelineframework.awaitable", "ConnectorCallbackSelection"),
             ClassName.get("org.pipelineframework.connector", "ConnectorBindingName"), selected.binding().value(),
             ClassName.get("org.pipelineframework.connector", "ConnectorOperationIdentity"),
@@ -266,7 +277,7 @@ public class CommandClientStepRenderer {
             selected.operation().majorVersion(), selected.providerMajorVersion(),
             ClassName.get("org.pipelineframework.connector", "ConnectorOperationCallbackDescriptor"), callback.descriptor().id(),
             ClassName.get("org.pipelineframework.connector", "ConnectorOperationTypeContract"), callback.descriptor().typeContract().inputType(),
-            Optional.class, callback.descriptor().required(), callback.endpointResolver().canonicalName(), callback.authenticator().canonicalName());
+            Optional.class, callback.descriptor().required(), endpointResolverArg, callback.authenticator().canonicalName());
         CodeBlock descriptor = completion.acknowledgementAwareCompletion() ? CodeBlock.of(
             "new $T($S, $S, $S, $S, $T.parse($S), $S, $S, $T.of(), $T.of(), $S, $S, "
                 + "$T.identity(), $T.identity(), $S, null, true, $T.of($L), $S, "
