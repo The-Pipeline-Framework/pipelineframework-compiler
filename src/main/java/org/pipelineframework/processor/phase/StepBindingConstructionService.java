@@ -37,7 +37,7 @@ class StepBindingConstructionService {
     Map<String, Object> buildBindings(PipelineCompilationContext ctx, DescriptorProtos.FileDescriptorSet descriptorSet) {
         Map<String, Object> bindingsMap = new HashMap<>();
         for (PipelineStepModel model : ctx.getStepModels()) {
-            String modelKey = model.artifactBindingName();
+            String modelKey = model.rendererBindingKey();
 
             if (model.delegateService() != null) {
                 warnIfDelegatedStepHasServerTargets(ctx, model);

@@ -710,13 +710,7 @@ final class PipelineJavaDomainRenderer {
     }
 
     private String javaSetter(String protoName) {
-        StringBuilder result = new StringBuilder();
-        for (String part : protoName.split("_")) {
-            if (!part.isEmpty()) {
-                result.append(Character.toUpperCase(part.charAt(0))).append(part.substring(1));
-            }
-        }
-        return result.toString();
+        return PipelineJavaProtoFieldNames.accessorSuffix(protoName);
     }
 
     private String javaVariantTypeName(String discriminator) {

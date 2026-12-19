@@ -3,8 +3,10 @@ package org.pipelineframework.compiler.polyglot;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.pipelineframework.compiler.polyglot.PolyglotCompiler.CompiledConnectorOperation;
 import org.pipelineframework.compiler.polyglot.PolyglotCompiler.CompiledPlan;
@@ -50,8 +52,8 @@ final class PythonStubRenderer {
         sb.append("PayloadRef: TypeAlias = Mapping[str, Any]\n\n");
 
         PipelineTemplateTypeModel model = plan.typeModel();
-        List<String> sortedNames = model.definitions().keySet().stream().sorted().toList();
-        for (String name : sortedNames) {
+        List<String> orderedNames = orderDefinitionsForPython(model);
+        for (String name : orderedNames) {
             renderTypeDefinition(sb, model.definitions().get(name));
             sb.append("\n");
         }
@@ -257,13 +259,11 @@ final class PythonStubRenderer {
         sb.append("import hmac\n");
         sb.append("from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer\n");
         sb.append("import json\n");
-        sb.append("import re\n");
         sb.append("import threading\n");
         sb.append("from typing import Any, Iterator\n");
         sb.append("from . import types as t\n\n");
 
-        sb.append("STREAMING_BODY_DIGEST_SENTINEL = b'STREAMING-NDJSON-V1'\n");
-        sb.append("_DECIMAL_MARKER = '__tpf_raw_decimal__'\n\n");
+        sb.append("STREAMING_BODY_DIGEST_SENTINEL = b'STREAMING-NDJSON-V1'\n\n");
 
         sb.append("TYPE_CATALOG: dict[str, dict[str, Any]] = {\n");
         PipelineTemplateTypeModel model = plan.typeModel();
@@ -357,22 +357,38 @@ final class PythonStubRenderer {
                     return {'discriminator': disc, 'value': _to_json_tree(vmeta['payload'], inner)}
                 return value
 
+            class _RawDecimal:
+                __slots__ = ('text',)
+
+                def __init__(self, text: str) -> None:
+                    self.text = text
+
+            class _PayloadTooLargeError(Exception):
+                pass
+
             def _scalar_to_json(scalar_id: str, value: Any) -> Any:
                 if scalar_id == 'decimal':
                     dec = value if isinstance(value, Decimal) else Decimal(str(value))
                     if not dec.is_finite():
                         raise ValueError(f'Non-finite decimal value: {dec}')
-                    return {_DECIMAL_MARKER: format(dec, 'f')}
+                    return _RawDecimal(format(dec, 'f'))
                 if scalar_id in ('int32', 'int64'):
                     return int(value)
                 return value
 
-            _RAW_DEC_RE = re.compile(r'\\{"__tpf_raw_decimal__":\\s*"(-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)"\\}')
+            def _encode_canonical(obj: Any) -> str:
+                if isinstance(obj, _RawDecimal):
+                    return obj.text
+                if isinstance(obj, dict):
+                    return '{' + ','.join(
+                        json.dumps(k) + ':' + _encode_canonical(v) for k, v in obj.items()
+                    ) + '}'
+                if isinstance(obj, (list, tuple)):
+                    return '[' + ','.join(_encode_canonical(item) for item in obj) + ']'
+                return json.dumps(obj)
 
             def _dumps_canonical(obj: Any) -> bytes:
-                encoded = json.dumps(obj, separators=(',', ':'))
-                encoded = _RAW_DEC_RE.sub(r'\\1', encoded)
-                return encoded.encode('utf-8')
+                return _encode_canonical(obj).encode('utf-8')
 
             def _loads_exact(data: bytes) -> Any:
                 return json.loads(data.decode('utf-8'), parse_float=Decimal)
@@ -420,10 +436,11 @@ final class PythonStubRenderer {
         if (hasConnectors) {
             sb.append("    connectors: t.ConnectorHandlers,\n");
         }
-        sb.append("    *, shared_secret: str, host: str = '127.0.0.1', port: int = 0, signature_tolerance_s: float = 120.0\n");
+        sb.append("    *, shared_secret: str, host: str = '127.0.0.1', port: int = 0, signature_tolerance_s: float = 120.0, max_body_bytes: int = 4 * 1024 * 1024, request_timeout_s: float = 30.0\n");
         sb.append(") -> RunningHost:\n");
         sb.append("    class Handler(BaseHTTPRequestHandler):\n");
         sb.append("        protocol_version = 'HTTP/1.1'\n");
+        sb.append("        timeout = request_timeout_s\n");
         sb.append("        def log_message(self, format: str, *args: Any) -> None:\n");
         sb.append("            return\n\n");
         sb.append("        def _send_json(self, status: int, obj: Any) -> None:\n");
@@ -434,8 +451,23 @@ final class PythonStubRenderer {
         sb.append("            self.end_headers()\n");
         sb.append("            self.wfile.write(payload)\n\n");
         sb.append("        def _read_body(self) -> bytes:\n");
-        sb.append("            length = int(self.headers.get('Content-Length', '0'))\n");
-        sb.append("            return self.rfile.read(length) if length > 0 else b''\n\n");
+        sb.append("            raw_len = self.headers.get('Content-Length', '0')\n");
+        sb.append("            length = int(raw_len)\n");
+        sb.append("            if length < 0:\n");
+        sb.append("                raise ValueError('Invalid Content-Length')\n");
+        sb.append("            if length > max_body_bytes:\n");
+        sb.append("                raise _PayloadTooLargeError(f'Body exceeds limit of {max_body_bytes} bytes')\n");
+        sb.append("            if length == 0:\n");
+        sb.append("                return b''\n");
+        sb.append("            chunks: list[bytes] = []\n");
+        sb.append("            remaining = length\n");
+        sb.append("            while remaining > 0:\n");
+        sb.append("                chunk = self.rfile.read(min(65536, remaining))\n");
+        sb.append("                if not chunk:\n");
+        sb.append("                    break\n");
+        sb.append("                chunks.append(chunk)\n");
+        sb.append("                remaining -= len(chunk)\n");
+        sb.append("            return b''.join(chunks)\n\n");
         sb.append("        def _iter_ndjson_lines(self) -> Iterator[bytes]:\n");
         sb.append("            te = (self.headers.get('Transfer-Encoding') or '').lower()\n");
         sb.append("            if 'chunked' in te:\n");
@@ -471,6 +503,18 @@ final class PythonStubRenderer {
         sb.append("                    remaining -= len(line)\n");
         sb.append("                    yield line.rstrip(b'\\r\\n')\n\n");
         sb.append("        def do_POST(self) -> None:\n");
+        sb.append("            try:\n");
+        sb.append("                self._handle_post()\n");
+        sb.append("            except _PayloadTooLargeError as err:\n");
+        sb.append("                self.close_connection = True\n");
+        sb.append("                self._send_json(413, {'status': 'ERROR', 'disposition': 'UNCLASSIFIED', 'code': 'PAYLOAD_TOO_LARGE', 'message': str(err)})\n");
+        sb.append("            except TimeoutError:\n");
+        sb.append("                self.close_connection = True\n");
+        sb.append("                self._send_json(408, {'status': 'ERROR', 'disposition': 'TRANSIENT', 'code': 'REQUEST_TIMEOUT', 'message': 'Request read timed out'})\n");
+        sb.append("            except ValueError as err:\n");
+        sb.append("                self.close_connection = True\n");
+        sb.append("                self._send_json(400, {'status': 'ERROR', 'disposition': 'UNCLASSIFIED', 'code': 'BAD_REQUEST', 'message': str(err)})\n\n");
+        sb.append("        def _handle_post(self) -> None:\n");
         sb.append("            path = self.path.split('?', 1)[0]\n");
 
         for (CompiledStep step : plan.allForeignSteps()) {
@@ -494,6 +538,9 @@ final class PythonStubRenderer {
                     sb.append("                    self._send_json(200, {'status': 'OK', 'outputTypeId': '")
                         .append(escapePy(step.outputCanonicalTypeId())).append("', 'payload': _to_json_tree({'kind': 'named', 'id': '")
                         .append(escapePy(step.outputCanonicalTypeId())).append("'}, out)})\n");
+                    sb.append("                except TimeoutError:\n");
+                    sb.append("                    self.close_connection = True\n");
+                    sb.append("                    self._send_json(408, {'status': 'ERROR', 'disposition': 'TRANSIENT', 'code': 'REQUEST_TIMEOUT', 'message': 'Request read timed out'})\n");
                     sb.append("                except Exception as err:\n");
                     sb.append("                    self._send_json(200, {'status': 'ERROR', **_classify_failure(err)})\n");
                     sb.append("                return\n");
@@ -521,6 +568,8 @@ final class PythonStubRenderer {
                         .append(escapePy(step.outputCanonicalTypeId())).append("', 'payload': _to_json_tree({'kind': 'named', 'id': '")
                         .append(escapePy(step.outputCanonicalTypeId())).append("'}, item)})\n");
                     sb.append("                    write_chunk({'event': 'complete'})\n");
+                    sb.append("                except TimeoutError:\n");
+                    sb.append("                    write_chunk({'event': 'error', 'disposition': 'TRANSIENT', 'code': 'REQUEST_TIMEOUT', 'message': 'Request read timed out'})\n");
                     sb.append("                except Exception as err:\n");
                     sb.append("                    write_chunk({'event': 'error', **_classify_failure(err)})\n");
                     sb.append("                finally:\n");
@@ -534,24 +583,47 @@ final class PythonStubRenderer {
                     sb.append("                    return\n");
                     sb.append("                ctx = t.FunctionContext(step_id='").append(escapePy(step.stepId()))
                         .append("', step_index=").append(step.stepIndex()).append(")\n");
+                    sb.append("                line_iter = self._iter_ndjson_lines()\n");
+                    sb.append("                saw_complete = False\n");
                     sb.append("                def iter_inputs() -> Iterator[Any]:\n");
-                    sb.append("                    saw_complete = False\n");
-                    sb.append("                    for raw_line in self._iter_ndjson_lines():\n");
+                    sb.append("                    nonlocal saw_complete\n");
+                    sb.append("                    for raw_line in line_iter:\n");
                     sb.append("                        if not raw_line.strip():\n");
                     sb.append("                            continue\n");
                     sb.append("                        frame = _loads_exact(raw_line)\n");
                     sb.append("                        if frame.get('event') == 'complete':\n");
                     sb.append("                            saw_complete = True\n");
                     sb.append("                            break\n");
+                    sb.append("                        if frame.get('event') == 'error':\n");
+                    sb.append("                            raise t.TpfTransientError('UPSTREAM_ERROR', str(frame.get('message') or 'Upstream stream failed'))\n");
                     sb.append("                        if frame.get('event') == 'item':\n");
                     sb.append("                            yield _decode_named('").append(escapePy(step.inputCanonicalTypeId())).append("', frame['payload'])\n");
                     sb.append("                    if not saw_complete:\n");
                     sb.append("                        raise t.TpfTransientError('TRUNCATED_STREAM', 'Missing complete sentinel')\n");
+                    sb.append("                def drain_until_complete() -> None:\n");
+                    sb.append("                    nonlocal saw_complete\n");
+                    sb.append("                    if saw_complete:\n");
+                    sb.append("                        return\n");
+                    sb.append("                    for raw_line in line_iter:\n");
+                    sb.append("                        if not raw_line.strip():\n");
+                    sb.append("                            continue\n");
+                    sb.append("                        frame = _loads_exact(raw_line)\n");
+                    sb.append("                        if frame.get('event') == 'complete':\n");
+                    sb.append("                            saw_complete = True\n");
+                    sb.append("                            break\n");
+                    sb.append("                        if frame.get('event') == 'error':\n");
+                    sb.append("                            raise t.TpfTransientError('UPSTREAM_ERROR', str(frame.get('message') or 'Upstream stream failed'))\n");
+                    sb.append("                    if not saw_complete:\n");
+                    sb.append("                        raise t.TpfTransientError('TRUNCATED_STREAM', 'Missing complete sentinel')\n");
                     sb.append("                try:\n");
                     sb.append("                    out = handlers.").append(pyMethod).append("(iter_inputs(), ctx)\n");
+                    sb.append("                    drain_until_complete()\n");
                     sb.append("                    self._send_json(200, {'status': 'OK', 'outputTypeId': '")
                         .append(escapePy(step.outputCanonicalTypeId())).append("', 'payload': _to_json_tree({'kind': 'named', 'id': '")
                         .append(escapePy(step.outputCanonicalTypeId())).append("'}, out)})\n");
+                    sb.append("                except TimeoutError:\n");
+                    sb.append("                    self.close_connection = True\n");
+                    sb.append("                    self._send_json(408, {'status': 'ERROR', 'disposition': 'TRANSIENT', 'code': 'REQUEST_TIMEOUT', 'message': 'Request read timed out'})\n");
                     sb.append("                except Exception as err:\n");
                     sb.append("                    self._send_json(200, {'status': 'ERROR', **_classify_failure(err)})\n");
                     sb.append("                return\n");
@@ -572,9 +644,11 @@ final class PythonStubRenderer {
                     sb.append("                    line = _dumps_canonical(obj) + b'\\n'\n");
                     sb.append("                    self.wfile.write(f'{len(line):x}\\r\\n'.encode('ascii') + line + b'\\r\\n')\n");
                     sb.append("                    self.wfile.flush()\n");
+                    sb.append("                line_iter = self._iter_ndjson_lines()\n");
+                    sb.append("                saw_complete = False\n");
                     sb.append("                def iter_inputs() -> Iterator[Any]:\n");
-                    sb.append("                    saw_complete = False\n");
-                    sb.append("                    for raw_line in self._iter_ndjson_lines():\n");
+                    sb.append("                    nonlocal saw_complete\n");
+                    sb.append("                    for raw_line in line_iter:\n");
                     sb.append("                        if not raw_line.strip():\n");
                     sb.append("                            continue\n");
                     sb.append("                        frame = _loads_exact(raw_line)\n");
@@ -587,6 +661,21 @@ final class PythonStubRenderer {
                     sb.append("                            yield _decode_named('").append(escapePy(step.inputCanonicalTypeId())).append("', frame['payload'])\n");
                     sb.append("                    if not saw_complete:\n");
                     sb.append("                        raise t.TpfTransientError('TRUNCATED_STREAM', 'Missing complete sentinel')\n");
+                    sb.append("                def drain_until_complete() -> None:\n");
+                    sb.append("                    nonlocal saw_complete\n");
+                    sb.append("                    if saw_complete:\n");
+                    sb.append("                        return\n");
+                    sb.append("                    for raw_line in line_iter:\n");
+                    sb.append("                        if not raw_line.strip():\n");
+                    sb.append("                            continue\n");
+                    sb.append("                        frame = _loads_exact(raw_line)\n");
+                    sb.append("                        if frame.get('event') == 'complete':\n");
+                    sb.append("                            saw_complete = True\n");
+                    sb.append("                            break\n");
+                    sb.append("                        if frame.get('event') == 'error':\n");
+                    sb.append("                            raise t.TpfTransientError('UPSTREAM_ERROR', str(frame.get('message') or 'Upstream stream failed'))\n");
+                    sb.append("                    if not saw_complete:\n");
+                    sb.append("                        raise t.TpfTransientError('TRUNCATED_STREAM', 'Missing complete sentinel')\n");
                     sb.append("                try:\n");
                     sb.append("                    item_count = 0\n");
                     sb.append("                    for item in handlers.").append(pyMethod).append("(iter_inputs(), ctx):\n");
@@ -594,7 +683,10 @@ final class PythonStubRenderer {
                     sb.append("                        write_chunk({'event': 'item', 'outputTypeId': '")
                         .append(escapePy(step.outputCanonicalTypeId())).append("', 'payload': _to_json_tree({'kind': 'named', 'id': '")
                         .append(escapePy(step.outputCanonicalTypeId())).append("'}, item)})\n");
+                    sb.append("                    drain_until_complete()\n");
                     sb.append("                    write_chunk({'event': 'complete', 'itemCount': item_count})\n");
+                    sb.append("                except TimeoutError:\n");
+                    sb.append("                    write_chunk({'event': 'error', 'disposition': 'TRANSIENT', 'code': 'REQUEST_TIMEOUT', 'message': 'Request read timed out'})\n");
                     sb.append("                except Exception as err:\n");
                     sb.append("                    write_chunk({'event': 'error', **_classify_failure(err)})\n");
                     sb.append("                finally:\n");
@@ -746,7 +838,64 @@ final class PythonStubRenderer {
         return Character.toUpperCase(camel.charAt(0)) + camel.substring(1);
     }
 
+    private static List<String> orderDefinitionsForPython(PipelineTemplateTypeModel model) {
+        List<String> sortedNames = model.definitions().keySet().stream().sorted().toList();
+        List<String> nonAliases = new ArrayList<>();
+        List<String> aliases = new ArrayList<>();
+        for (String name : sortedNames) {
+            if (model.definitions().get(name) instanceof PipelineTemplateTypeDefinition.AliasType) {
+                aliases.add(name);
+            } else {
+                nonAliases.add(name);
+            }
+        }
+        List<String> ordered = new ArrayList<>(nonAliases);
+        Set<String> emitted = new LinkedHashSet<>(nonAliases);
+        Set<String> visiting = new LinkedHashSet<>();
+        for (String aliasName : aliases) {
+            emitAliasTopo(aliasName, model, emitted, visiting, ordered);
+        }
+        return ordered;
+    }
+
+    private static void emitAliasTopo(
+        String name,
+        PipelineTemplateTypeModel model,
+        Set<String> emitted,
+        Set<String> visiting,
+        List<String> ordered
+    ) {
+        if (emitted.contains(name) || !visiting.add(name)) {
+            return;
+        }
+        PipelineTemplateTypeDefinition def = model.definitions().get(name);
+        if (def instanceof PipelineTemplateTypeDefinition.AliasType alias) {
+            for (String dep : referencedNamedTypes(alias.target())) {
+                if (model.definitions().get(dep) instanceof PipelineTemplateTypeDefinition.AliasType) {
+                    emitAliasTopo(dep, model, emitted, visiting, ordered);
+                }
+            }
+        }
+        visiting.remove(name);
+        emitted.add(name);
+        ordered.add(name);
+    }
+
+    private static List<String> referencedNamedTypes(PipelineTemplateTypeReference ref) {
+        if (ref instanceof PipelineTemplateTypeReference.Named named) {
+            return List.of(named.name());
+        }
+        if (ref instanceof PipelineTemplateTypeReference.MapType map) {
+            return referencedNamedTypes(map.valueType());
+        }
+        return List.of();
+    }
+
     private static String escapePy(String value) {
-        return value.replace("\\", "\\\\").replace("'", "\\'");
+        return value
+            .replace("\\", "\\\\")
+            .replace("'", "\\'")
+            .replace("\r", "\\r")
+            .replace("\n", "\\n");
     }
 }

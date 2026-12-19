@@ -73,19 +73,42 @@ public final class PipelineJavaDomainGenerator {
         generate(resolvedOutput, planner.plan(config, state));
     }
 
+    private static final String OWNERSHIP_MANIFEST = ".tpf-java-domain.manifest";
+    private static final java.util.Set<String> DEDICATED_DOMAIN_DIR_NAMES = java.util.Set.of(
+        "pipeline-domain", "generated-domain");
+
     void generate(Path outputDirectory, PipelineGenerationPlan plan) {
         Path resolvedOutputDirectory = java.util.Objects.requireNonNull(outputDirectory, "outputDirectory");
         PipelineGenerationPlan resolvedPlan = java.util.Objects.requireNonNull(plan, "plan");
         PipelineJavaDomainRenderer renderer = new PipelineJavaDomainRenderer();
-        removeStaleJavaSources(resolvedOutputDirectory);
-        for (PipelineJavaDomainRenderer.RenderedSource source : renderer.render(resolvedPlan)) {
-            Path outputPath = resolvedOutputDirectory.resolve(source.relativePath());
-            try {
+        List<PipelineJavaDomainRenderer.RenderedSource> renderedSources = renderer.render(resolvedPlan);
+        java.util.Set<Path> currentRelativePaths = renderedSources.stream()
+            .map(source -> source.relativePath().normalize())
+            .collect(java.util.stream.Collectors.toCollection(java.util.LinkedHashSet::new));
+        removeStaleJavaSources(resolvedOutputDirectory, resolvedPlan.basePackage() + ".domain", currentRelativePaths);
+        List<Path> newlyCreated = new java.util.ArrayList<>();
+        try {
+            for (PipelineJavaDomainRenderer.RenderedSource source : renderedSources) {
+                Path outputPath = resolvedOutputDirectory.resolve(source.relativePath());
+                boolean existedBefore = Files.exists(outputPath);
                 Files.createDirectories(outputPath.getParent());
                 Files.writeString(outputPath, source.content());
-            } catch (IOException e) {
-                throw new IllegalStateException("Unable to write generated Java domain source: " + outputPath, e);
+                if (!existedBefore) {
+                    newlyCreated.add(outputPath);
+                }
             }
+            writeOwnershipManifest(resolvedOutputDirectory, currentRelativePaths);
+        } catch (IOException | RuntimeException e) {
+            for (Path created : newlyCreated) {
+                try {
+                    Files.deleteIfExists(created);
+                } catch (IOException ignored) {
+                }
+            }
+            if (e instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            throw new IllegalStateException("Unable to write generated Java domain sources in " + resolvedOutputDirectory, e);
         }
     }
 
@@ -108,11 +131,53 @@ public final class PipelineJavaDomainGenerator {
         return configPath.getParent().resolve(stateFileName);
     }
 
-    private void removeStaleJavaSources(Path outputDirectory) {
+    private void removeStaleJavaSources(Path outputDirectory, String domainPackage, java.util.Set<Path> currentRelativePaths) {
         if (!Files.isDirectory(outputDirectory)) {
             return;
         }
-        try (Stream<Path> paths = Files.walk(outputDirectory)) {
+        Path manifestPath = outputDirectory.resolve(OWNERSHIP_MANIFEST);
+        if (Files.isRegularFile(manifestPath)) {
+            try {
+                Path realRoot = outputDirectory.toRealPath();
+                for (String line : Files.readAllLines(manifestPath)) {
+                    String trimmed = line.trim();
+                    if (trimmed.isEmpty()) {
+                        continue;
+                    }
+                    Path relative = Path.of(trimmed).normalize();
+                    if (relative.isAbsolute() || relative.startsWith("..") || currentRelativePaths.contains(relative)) {
+                        continue;
+                    }
+                    Path candidate = realRoot.resolve(relative).normalize();
+                    if (!Files.exists(candidate, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                        continue;
+                    }
+                    if (Files.isSymbolicLink(candidate)) {
+                        continue;
+                    }
+                    Path realParent = candidate.getParent() != null ? candidate.getParent().toRealPath() : realRoot;
+                    if (realParent.startsWith(realRoot)) {
+                        Files.deleteIfExists(candidate);
+                    }
+                }
+            } catch (IOException e) {
+                throw new IllegalStateException("Unable to remove stale generated Java domain sources from " + outputDirectory, e);
+            }
+            return;
+        }
+        // Without a prior ownership manifest, only clean the entire output directory when its name is
+        // explicitly dedicated to pipeline domain sources; otherwise restrict cleanup strictly to the
+        // generator's own domain package directory so sibling generators (protobuf, annotations, MapStruct)
+        // are never deleted.
+        Path dirName = outputDirectory.toAbsolutePath().normalize().getFileName();
+        boolean dedicatedDomainDir = dirName != null && DEDICATED_DOMAIN_DIR_NAMES.contains(dirName.toString());
+        Path cleanupRoot = dedicatedDomainDir
+            ? outputDirectory
+            : outputDirectory.resolve(domainPackage.replace('.', '/'));
+        if (!Files.isDirectory(cleanupRoot)) {
+            return;
+        }
+        try (Stream<Path> paths = Files.walk(cleanupRoot)) {
             List<Path> staleSources = paths
                 .filter(Files::isRegularFile)
                 .filter(path -> path.getFileName().toString().endsWith(".java"))
@@ -122,6 +187,37 @@ public final class PipelineJavaDomainGenerator {
             }
         } catch (IOException e) {
             throw new IllegalStateException("Unable to remove stale generated Java domain sources from " + outputDirectory, e);
+        }
+    }
+
+    private void writeOwnershipManifest(Path outputDirectory, java.util.Set<Path> currentRelativePaths) {
+        Path tempManifest = null;
+        try {
+            Files.createDirectories(outputDirectory);
+            List<String> lines = currentRelativePaths.stream()
+                .map(path -> path.toString().replace('\\', '/'))
+                .sorted()
+                .toList();
+            Path target = outputDirectory.resolve(OWNERSHIP_MANIFEST);
+            tempManifest = Files.createTempFile(outputDirectory, ".tpf-java-domain-", ".manifest.tmp");
+            Files.write(tempManifest, lines);
+            try {
+                Files.move(tempManifest, target,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } catch (java.nio.file.AtomicMoveNotSupportedException fallback) {
+                Files.move(tempManifest, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+            tempManifest = null;
+        } catch (IOException e) {
+            throw new IllegalStateException("Unable to write Java domain ownership manifest in " + outputDirectory, e);
+        } finally {
+            if (tempManifest != null) {
+                try {
+                    Files.deleteIfExists(tempManifest);
+                } catch (IOException ignored) {
+                }
+            }
         }
     }
 

@@ -30,8 +30,42 @@ public record OrchestratorBinding(
     StreamingShape firstStepStreamingShape,
     String cliName,
     String cliDescription,
-    String cliVersion
+    String cliVersion,
+    boolean generateCli
 ) implements PipelineBinding {
+    /**
+     * Backward-compatible constructor inferring {@code generateCli} from {@code cliName != null}.
+     */
+    public OrchestratorBinding(
+        PipelineStepModel model,
+        String basePackage,
+        String transport,
+        String inputTypeName,
+        String outputTypeName,
+        boolean inputStreaming,
+        boolean outputStreaming,
+        String firstStepServiceName,
+        StreamingShape firstStepStreamingShape,
+        String cliName,
+        String cliDescription,
+        String cliVersion
+    ) {
+        this(
+            model,
+            basePackage,
+            transport,
+            inputTypeName,
+            outputTypeName,
+            inputStreaming,
+            outputStreaming,
+            firstStepServiceName,
+            firstStepStreamingShape,
+            cliName,
+            cliDescription,
+            cliVersion,
+            cliName != null
+        );
+    }
     /**
      * Normalize the configured transport to an uppercase token.
      *

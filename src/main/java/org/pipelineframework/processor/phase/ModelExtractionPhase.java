@@ -120,6 +120,7 @@ public class ModelExtractionPhase implements PipelineCompilationPhase {
             // are validated by their own v3 branch plans and must not change root contract arity.
             new PipelineStepContractValidator().validate(ctx, stepModels);
             localDefinitionModels.values().forEach(stepModels::addAll);
+            stepModels = disambiguateCrossDefinitionGeneratedNames(stepModels);
             validateUniqueSyntheticGeneratedClasses(stepModels);
             List<PipelineStepModel> contextualModels = contextRoleEnricher.enrich(ctx, stepModels);
             if (contextualModels != null && !contextualModels.isEmpty()) {
@@ -2084,6 +2085,52 @@ public class ModelExtractionPhase implements PipelineCompilationPhase {
         ReactiveReturnKind reactiveReturnKind,
         String materializingWarning
     ) {
+    }
+
+    static List<PipelineStepModel> disambiguateCrossDefinitionGeneratedNames(List<PipelineStepModel> stepModels) {
+        if (stepModels == null || stepModels.size() < 2) {
+            return stepModels;
+        }
+        Map<String, Set<String>> backingIdentitiesByGeneratedClass = new LinkedHashMap<>();
+        for (PipelineStepModel model : stepModels) {
+            if (model.sideEffect()) {
+                continue;
+            }
+            String classKey = model.servicePackage() + "::" + model.generatedName();
+            String backingIdentity = model.serviceClassName()
+                + "|" + model.delegateService()
+                + "|" + model.inboundDomainType()
+                + "|" + model.outboundDomainType()
+                + "|" + model.connectorOperationSelection()
+                + "|" + model.dynamicOperationSelection()
+                + "|" + model.inlineExpression()
+                + "|" + model.parallelContract();
+            backingIdentitiesByGeneratedClass
+                .computeIfAbsent(classKey, ignored -> new java.util.LinkedHashSet<>())
+                .add(backingIdentity);
+        }
+        List<PipelineStepModel> result = new ArrayList<>(stepModels.size());
+        for (PipelineStepModel model : stepModels) {
+            if (model.sideEffect() || ROOT.equals(model.definition())) {
+                result.add(model);
+                continue;
+            }
+            String classKey = model.servicePackage() + "::" + model.generatedName();
+            Set<String> identities = backingIdentitiesByGeneratedClass.get(classKey);
+            if (identities != null && identities.size() > 1) {
+                String generated = model.generatedName();
+                String base = generated.endsWith("Service")
+                    ? generated.substring(0, generated.length() - "Service".length())
+                    : generated;
+                String disambiguated = base + "Def"
+                    + shortFingerprint(model.definition().logicalId() + "#" + model.serviceName() + "#" + model.serviceClassName())
+                    + "Service";
+                result.add(model.toBuilder().generatedName(disambiguated).build());
+            } else {
+                result.add(model);
+            }
+        }
+        return result;
     }
 
     static List<PipelineStepModel> deduplicateByDefinitionServiceAndRole(List<PipelineStepModel> stepModels) {

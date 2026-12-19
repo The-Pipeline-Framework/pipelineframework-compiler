@@ -18,6 +18,7 @@ import org.pipelineframework.processor.ir.TypeMapping;
 final class CanonicalUnionRestRenderer {
     private final GenerationContext context;
     private final CanonicalTransportBindingResolver resolver;
+    private final java.util.Set<Path> emitted = new java.util.HashSet<>();
 
     CanonicalUnionRestRenderer(GenerationContext context, CanonicalTransportBindingResolver resolver) {
         this.context = context;
@@ -62,7 +63,7 @@ final class CanonicalUnionRestRenderer {
 
     private void writeDto(CanonicalTransportTypeBinding binding, List<VariantBinding> variants) throws IOException {
         Path path = sourcePath(binding.restDtoType());
-        if (Files.exists(path)) return;
+        if (!emitted.add(path)) return;
         String name = binding.restDtoType().simpleName();
         StringBuilder source = new StringBuilder("package ").append(binding.restDtoType().packageName())
             .append(";\n\n/** REST representation of canonical union ").append(binding.canonicalName())
@@ -94,7 +95,7 @@ final class CanonicalUnionRestRenderer {
     private void writeMapper(CanonicalTransportTypeBinding binding, List<VariantBinding> variants)
         throws IOException {
         Path path = sourcePath(binding.restMapperType());
-        if (Files.exists(path)) return;
+        if (!emitted.add(path)) return;
         String domain = binding.javaType().canonicalName();
         String dto = binding.restDtoType().canonicalName();
         StringBuilder source = new StringBuilder("package ").append(binding.restMapperType().packageName())
@@ -165,6 +166,9 @@ final class CanonicalUnionRestRenderer {
 
     private void write(Path path, String source) throws IOException {
         Files.createDirectories(path.getParent());
+        if (Files.exists(path) && Files.readString(path).equals(source)) {
+            return;
+        }
         Files.writeString(path, source);
     }
 
