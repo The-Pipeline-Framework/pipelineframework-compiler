@@ -2097,8 +2097,14 @@ public class ModelExtractionPhase implements PipelineCompilationPhase {
                 continue;
             }
             String classKey = model.servicePackage() + "::" + model.generatedName();
-            String backingIdentity = model.serviceClassName() + "|" + model.delegateService()
-                + "|" + model.inboundDomainType() + "|" + model.outboundDomainType();
+            String backingIdentity = model.serviceClassName()
+                + "|" + model.delegateService()
+                + "|" + model.inboundDomainType()
+                + "|" + model.outboundDomainType()
+                + "|" + model.connectorOperationSelection()
+                + "|" + model.dynamicOperationSelection()
+                + "|" + model.inlineExpression()
+                + "|" + model.parallelContract();
             backingIdentitiesByGeneratedClass
                 .computeIfAbsent(classKey, ignored -> new java.util.LinkedHashSet<>())
                 .add(backingIdentity);

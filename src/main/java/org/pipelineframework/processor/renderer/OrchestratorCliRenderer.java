@@ -77,9 +77,7 @@ public class OrchestratorCliRenderer implements PipelineRenderer<OrchestratorBin
             ? CanonicalTransportBindingResolver.resolveAndEnsure(ctx, binding.model(), transportMode)
             : CanonicalTransportBindingPair.empty();
         ClassName inputDtoType = normalizedTransport.input().map(CanonicalTransportTypeBinding::restDtoType)
-            .orElseGet(() -> v3
-                ? ClassName.get(binding.basePackage() + ".dto", binding.inputTypeName() + "Dto")
-                : ClassName.get(binding.basePackage() + ".common.dto", binding.inputTypeName() + "Dto"));
+            .orElseGet(() -> ClassName.get(binding.basePackage() + ".common.dto", binding.inputTypeName() + "Dto"));
         TypeName inputType;
         if (restMode) {
             inputType = inputDtoType;

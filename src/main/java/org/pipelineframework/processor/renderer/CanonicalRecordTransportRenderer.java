@@ -366,7 +366,8 @@ final class CanonicalRecordTransportRenderer {
         String protoExpr
     ) {
         String wrapperJava = className(unwrapContainerMirror(field)).canonicalName();
-        return "new " + wrapperJava + "(" + fromProtoScalar(wrapper.wraps().name(), protoExpr + ".getValue()") + ")";
+        return "new " + wrapperJava + "(" + protoExpr + ".hasValue() ? "
+            + fromProtoScalar(wrapper.wraps().name(), protoExpr + ".getValue()") + " : null)";
     }
 
     private String toProtoWrapper(

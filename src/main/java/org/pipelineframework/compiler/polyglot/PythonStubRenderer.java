@@ -538,6 +538,9 @@ final class PythonStubRenderer {
                     sb.append("                    self._send_json(200, {'status': 'OK', 'outputTypeId': '")
                         .append(escapePy(step.outputCanonicalTypeId())).append("', 'payload': _to_json_tree({'kind': 'named', 'id': '")
                         .append(escapePy(step.outputCanonicalTypeId())).append("'}, out)})\n");
+                    sb.append("                except TimeoutError:\n");
+                    sb.append("                    self.close_connection = True\n");
+                    sb.append("                    self._send_json(408, {'status': 'ERROR', 'disposition': 'TRANSIENT', 'code': 'REQUEST_TIMEOUT', 'message': 'Request read timed out'})\n");
                     sb.append("                except Exception as err:\n");
                     sb.append("                    self._send_json(200, {'status': 'ERROR', **_classify_failure(err)})\n");
                     sb.append("                return\n");
@@ -565,6 +568,8 @@ final class PythonStubRenderer {
                         .append(escapePy(step.outputCanonicalTypeId())).append("', 'payload': _to_json_tree({'kind': 'named', 'id': '")
                         .append(escapePy(step.outputCanonicalTypeId())).append("'}, item)})\n");
                     sb.append("                    write_chunk({'event': 'complete'})\n");
+                    sb.append("                except TimeoutError:\n");
+                    sb.append("                    write_chunk({'event': 'error', 'disposition': 'TRANSIENT', 'code': 'REQUEST_TIMEOUT', 'message': 'Request read timed out'})\n");
                     sb.append("                except Exception as err:\n");
                     sb.append("                    write_chunk({'event': 'error', **_classify_failure(err)})\n");
                     sb.append("                finally:\n");
@@ -616,6 +621,9 @@ final class PythonStubRenderer {
                     sb.append("                    self._send_json(200, {'status': 'OK', 'outputTypeId': '")
                         .append(escapePy(step.outputCanonicalTypeId())).append("', 'payload': _to_json_tree({'kind': 'named', 'id': '")
                         .append(escapePy(step.outputCanonicalTypeId())).append("'}, out)})\n");
+                    sb.append("                except TimeoutError:\n");
+                    sb.append("                    self.close_connection = True\n");
+                    sb.append("                    self._send_json(408, {'status': 'ERROR', 'disposition': 'TRANSIENT', 'code': 'REQUEST_TIMEOUT', 'message': 'Request read timed out'})\n");
                     sb.append("                except Exception as err:\n");
                     sb.append("                    self._send_json(200, {'status': 'ERROR', **_classify_failure(err)})\n");
                     sb.append("                return\n");
@@ -677,6 +685,8 @@ final class PythonStubRenderer {
                         .append(escapePy(step.outputCanonicalTypeId())).append("'}, item)})\n");
                     sb.append("                    drain_until_complete()\n");
                     sb.append("                    write_chunk({'event': 'complete', 'itemCount': item_count})\n");
+                    sb.append("                except TimeoutError:\n");
+                    sb.append("                    write_chunk({'event': 'error', 'disposition': 'TRANSIENT', 'code': 'REQUEST_TIMEOUT', 'message': 'Request read timed out'})\n");
                     sb.append("                except Exception as err:\n");
                     sb.append("                    write_chunk({'event': 'error', **_classify_failure(err)})\n");
                     sb.append("                finally:\n");

@@ -1877,10 +1877,6 @@ final class PhpStubRenderer {
     }
 
     private static String escapePhp(String value) {
-        return value
-            .replace("\\", "\\\\")
-            .replace("'", "\\'")
-            .replace("\r", "\\r")
-            .replace("\n", "\\n");
+        return value.replace("\\", "\\\\").replace("'", "\\'");
     }
 }

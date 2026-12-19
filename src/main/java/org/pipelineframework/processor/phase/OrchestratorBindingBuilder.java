@@ -110,7 +110,9 @@ class OrchestratorBindingBuilder {
         String cliName = orchestratorAnnotation == null ? null : NamingPolicy.emptyToNull(orchestratorAnnotation.name());
         String cliDescription = orchestratorAnnotation == null ? null : NamingPolicy.emptyToNull(orchestratorAnnotation.description());
         String cliVersion = orchestratorAnnotation == null ? null : NamingPolicy.emptyToNull(orchestratorAnnotation.version());
-        boolean generateCli = orchestratorAnnotation != null && orchestratorAnnotation.generateCli();
+        boolean generateCli = orchestratorAnnotation != null
+            && orchestratorAnnotation.generateCli()
+            && cliName != null;
 
         String transport = (resolvedTransport == null || resolvedTransport.isBlank())
             ? config.transport()
