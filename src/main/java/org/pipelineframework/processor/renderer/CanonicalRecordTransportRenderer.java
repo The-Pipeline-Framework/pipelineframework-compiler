@@ -6,9 +6,12 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.RecordComponentElement;
 import javax.lang.model.element.TypeElement;
@@ -32,6 +35,7 @@ final class CanonicalRecordTransportRenderer {
     private final PipelineTemplateTypeModel typeModel;
     private final String basePackage;
     private final PipelineTemplateJavaScalarTypes scalarTypes = new PipelineTemplateJavaScalarTypes();
+    private final Set<Path> emitted = new HashSet<>();
 
     CanonicalRecordTransportRenderer(GenerationContext context, CanonicalTransportBindingResolver resolver) {
         this.context = context;
@@ -54,16 +58,16 @@ final class CanonicalRecordTransportRenderer {
     }
 
     private void ensureDto(PipelineTemplateTypeDefinition.RecordType record) throws IOException {
+        ClassName dtoType = ClassName.get(basePackage + ".dto", record.name() + "Dto");
+        Path output = sourcePath(dtoType);
+        if (!emitted.add(output)) {
+            return;
+        }
         for (PipelineTemplateTypeDefinition.Field field : record.fields()) {
-            java.util.Optional<PipelineTemplateTypeDefinition.RecordType> nested = namedRecord(field.type());
+            Optional<PipelineTemplateTypeDefinition.RecordType> nested = namedRecord(field.type());
             if (nested.isPresent()) {
                 ensureDto(nested.orElseThrow());
             }
-        }
-        ClassName dtoType = ClassName.get(basePackage + ".dto", record.name() + "Dto");
-        Path output = sourcePath(dtoType);
-        if (Files.exists(output)) {
-            return;
         }
         String components = record.fields().stream()
             .map(field -> dtoAnnotations(field) + dtoJavaType(field) + " " + field.name())
@@ -79,7 +83,7 @@ final class CanonicalRecordTransportRenderer {
         record.fields().stream().filter(this::optionalNonNull).forEach(field -> source
             .append("        ").append(field.name()).append(" = ").append(field.name())
             .append(" == null ? java.util.Optional.empty() : ").append(field.name()).append(";\n"));
-        record.fields().stream().filter(field -> field.type() instanceof PipelineTemplateTypeReference.MapType)
+        record.fields().stream().filter(field -> resolveFieldType(field.type()) instanceof PipelineTemplateTypeReference.MapType)
             .forEach(field -> source.append("        ").append(field.name()).append(" = java.util.Map.copyOf(")
                 .append(field.name()).append(");\n"));
         record.fields().stream().filter(field -> !field.repeated() && !optionalNonNull(field)).forEach(field -> {
@@ -92,12 +96,12 @@ final class CanonicalRecordTransportRenderer {
             }
         });
         source.append("    }\n}\n");
-        write(output, source.toString());
+        writeIfChanged(output, source.toString());
     }
 
     private void ensureRestMapper(CanonicalTransportTypeBinding binding) throws IOException {
         Path output = sourcePath(binding.restMapperType());
-        if (Files.exists(output)) {
+        if (!emitted.add(output)) {
             return;
         }
         BoundRecord record = bindRecord(binding);
@@ -119,12 +123,12 @@ final class CanonicalRecordTransportRenderer {
             .append(" toExternal(").append(binding.javaType().canonicalName()).append(" domain) {\n")
             .append("        return new ").append(binding.restDtoType().canonicalName()).append('(')
             .append(joinExpressions(record, field -> toRest(field, nested))).append(");\n    }\n}\n");
-        write(output, source.toString());
+        writeIfChanged(output, source.toString());
     }
 
     private void ensureGrpcMapper(CanonicalTransportTypeBinding binding) throws IOException {
         Path output = sourcePath(binding.grpcMapperType());
-        if (Files.exists(output)) {
+        if (!emitted.add(output)) {
             return;
         }
         BoundRecord record = bindRecord(binding);
@@ -143,7 +147,7 @@ final class CanonicalRecordTransportRenderer {
             .append(binding.javaType().canonicalName()).append(" domain) {\n")
             .append("        var builder = ").append(binding.grpcType().canonicalName()).append(".newBuilder();\n");
         for (BoundField field : record.fields()) {
-            boolean optional = optionalNonNullScalar(field.definition());
+            boolean optional = optionalNonNullNonMap(field.definition());
             if (optional) {
                 source.append("        if (!domain.").append(field.definition().name())
                     .append("().isAbsent()) {\n");
@@ -173,7 +177,7 @@ final class CanonicalRecordTransportRenderer {
                 .append("        }\n    }\n");
         }
         source.append("}\n");
-        write(output, source.toString());
+        writeIfChanged(output, source.toString());
     }
 
     private BoundRecord bindRecord(CanonicalTransportTypeBinding binding) {
@@ -209,15 +213,13 @@ final class CanonicalRecordTransportRenderer {
     private Map<String, CanonicalTransportTypeBinding> nestedBindings(BoundRecord record) {
         Map<String, CanonicalTransportTypeBinding> nested = new LinkedHashMap<>();
         for (BoundField field : record.fields()) {
-            if (namedRecord(field.definition().type()).isEmpty()) {
+            Optional<PipelineTemplateTypeDefinition.RecordType> recordDef = namedRecord(field.definition().type());
+            if (recordDef.isEmpty()) {
                 continue;
             }
-            TypeMirror nestedMirror = field.definition().repeated()
-                ? typeArgument(field.javaType())
-                : (optionalNonNull(field.definition()) || nullable(field.definition()))
-                    ? typeArgument(field.javaType()) : field.javaType();
+            TypeMirror nestedMirror = unwrapContainerMirror(field);
             ClassName nestedJavaType = className(nestedMirror);
-            String nestedName = field.definition().type().name();
+            String nestedName = recordDef.orElseThrow().name();
             CanonicalTransportTypeBinding nestedBinding = resolver.resolve(TypeMapping.canonical(nestedJavaType, nestedName))
                 .orElseThrow(() -> new IllegalStateException("Cannot resolve nested canonical record '" + nestedName + "'"));
             nested.put(field.definition().name(), nestedBinding);
@@ -237,6 +239,24 @@ final class CanonicalRecordTransportRenderer {
 
     private String fromRest(BoundField field, Map<String, CanonicalTransportTypeBinding> nested) {
         String value = "external." + field.definition().name() + "()";
+        Optional<PipelineTemplateTypeDefinition.WrapperType> wrapper = namedWrapper(field.definition().type());
+        if (wrapper.isPresent()) {
+            String wrapperType = className(unwrapContainerMirror(field)).canonicalName();
+            if (nullable(field.definition())) {
+                return value + ".isAbsent() ? org.pipelineframework.type.CanonicalFieldValue.absent() : "
+                    + value + ".isNull() ? org.pipelineframework.type.CanonicalFieldValue.nullValue() : "
+                    + "org.pipelineframework.type.CanonicalFieldValue.of(new " + wrapperType + "("
+                    + value + ".asOptional().orElseThrow()))";
+            }
+            if (optionalNonNull(field.definition())) {
+                return value + ".map(" + wrapperType + "::new)"
+                    + ".map(org.pipelineframework.type.CanonicalFieldValue::of)"
+                    + ".orElseGet(org.pipelineframework.type.CanonicalFieldValue::absent)";
+            }
+            return field.definition().repeated()
+                ? value + ".stream().map(" + wrapperType + "::new).toList()"
+                : "new " + wrapperType + "(" + value + ")";
+        }
         if (nullable(field.definition())) {
             return mapNullableValue(field, value, nested, "fromExternal");
         }
@@ -254,6 +274,22 @@ final class CanonicalRecordTransportRenderer {
 
     private String toRest(BoundField field, Map<String, CanonicalTransportTypeBinding> nested) {
         String value = "domain." + field.definition().name() + "()";
+        Optional<PipelineTemplateTypeDefinition.WrapperType> wrapper = namedWrapper(field.definition().type());
+        if (wrapper.isPresent()) {
+            String wrapperType = className(unwrapContainerMirror(field)).canonicalName();
+            if (nullable(field.definition())) {
+                return value + ".isAbsent() ? org.pipelineframework.type.CanonicalFieldValue.absent() : "
+                    + value + ".isNull() ? org.pipelineframework.type.CanonicalFieldValue.nullValue() : "
+                    + "org.pipelineframework.type.CanonicalFieldValue.of("
+                    + value + ".asOptional().orElseThrow().value())";
+            }
+            if (optionalNonNull(field.definition())) {
+                return value + ".asOptional().map(" + wrapperType + "::value)";
+            }
+            return field.definition().repeated()
+                ? value + ".stream().map(" + wrapperType + "::value).toList()"
+                : value + ".value()";
+        }
         if (nullable(field.definition())) {
             return mapNullableValue(field, value, nested, "toExternal");
         }
@@ -267,40 +303,78 @@ final class CanonicalRecordTransportRenderer {
     }
 
     private String fromGrpc(BoundField field, Map<String, CanonicalTransportTypeBinding> nested) {
-        if (field.definition().type() instanceof PipelineTemplateTypeReference.MapType) {
-            return "value.get" + grpcMapAccessorSuffix(field) + "Map()";
+        PipelineTemplateTypeReference resolvedType = resolveFieldType(field.definition().type());
+        String suffix = grpcAccessorSuffix(field);
+        if (resolvedType instanceof PipelineTemplateTypeReference.MapType) {
+            return "value.get" + suffix + "Map()";
         }
-        String value = "value.get" + capitalized(field.definition().name())
-            + (field.definition().repeated() ? "List()" : "()");
-        if (optionalNonNullScalar(field.definition())) {
-            String mapped = field.definition().type() instanceof PipelineTemplateTypeReference.Scalar scalar
-                ? fromProtoScalar(scalar.name(), value)
-                : mapGrpcValue(field, value, nested, "fromProto");
-            return "value.has" + capitalized(field.definition().name())
+        String value = "value.get" + suffix + (field.definition().repeated() ? "List()" : "()");
+        Optional<PipelineTemplateTypeDefinition.WrapperType> wrapper = namedWrapper(resolvedType);
+        if (optionalNonNullNonMap(field.definition())) {
+            String mapped;
+            if (resolvedType instanceof PipelineTemplateTypeReference.Scalar scalar) {
+                mapped = fromProtoScalar(scalar.name(), value);
+            } else if (wrapper.isPresent()) {
+                mapped = fromProtoWrapper(field, wrapper.orElseThrow(), value);
+            } else {
+                mapped = mapGrpcValue(field, value, nested, "fromProto");
+            }
+            return "value.has" + suffix
                 + "() ? org.pipelineframework.type.CanonicalFieldValue.of(" + mapped
                 + ") : org.pipelineframework.type.CanonicalFieldValue.absent()";
         }
-        if (field.definition().type() instanceof PipelineTemplateTypeReference.Scalar scalar) {
+        if (resolvedType instanceof PipelineTemplateTypeReference.Scalar scalar) {
             String converted = fromProtoScalar(scalar.name(), "item");
             return field.definition().repeated() && !"item".equals(converted)
                 ? value + ".stream().map(item -> " + converted + ").toList()"
                 : fromProtoScalar(scalar.name(), value);
         }
+        if (wrapper.isPresent()) {
+            PipelineTemplateTypeDefinition.WrapperType wrapperDef = wrapper.orElseThrow();
+            return field.definition().repeated()
+                ? value + ".stream().map(item -> " + fromProtoWrapper(field, wrapperDef, "item") + ").toList()"
+                : fromProtoWrapper(field, wrapperDef, value);
+        }
         return mapGrpcValue(field, value, nested, "fromProto");
     }
 
     private String toGrpc(BoundField field, Map<String, CanonicalTransportTypeBinding> nested) {
+        PipelineTemplateTypeReference resolvedType = resolveFieldType(field.definition().type());
         String value = "domain." + field.definition().name() + "()";
-        if (optionalNonNullScalar(field.definition())) {
+        if (optionalNonNullNonMap(field.definition())) {
             value += ".asOptional().orElseThrow()";
         }
-        if (field.definition().type() instanceof PipelineTemplateTypeReference.Scalar scalar) {
+        if (resolvedType instanceof PipelineTemplateTypeReference.Scalar scalar) {
             String converted = toProtoScalar(scalar.name(), "item");
             return field.definition().repeated() && !"item".equals(converted)
                 ? value + ".stream().map(item -> " + converted + ").toList()"
                 : toProtoScalar(scalar.name(), value);
         }
+        Optional<PipelineTemplateTypeDefinition.WrapperType> wrapper = namedWrapper(resolvedType);
+        if (wrapper.isPresent()) {
+            PipelineTemplateTypeDefinition.WrapperType wrapperDef = wrapper.orElseThrow();
+            return field.definition().repeated()
+                ? value + ".stream().map(item -> " + toProtoWrapper(wrapperDef, "item") + ").toList()"
+                : toProtoWrapper(wrapperDef, value);
+        }
         return mapGrpcValue(field, value, nested, "toProto");
+    }
+
+    private String fromProtoWrapper(
+        BoundField field,
+        PipelineTemplateTypeDefinition.WrapperType wrapper,
+        String protoExpr
+    ) {
+        String wrapperJava = className(unwrapContainerMirror(field)).canonicalName();
+        return "new " + wrapperJava + "(" + fromProtoScalar(wrapper.wraps().name(), protoExpr + ".getValue()") + ")";
+    }
+
+    private String toProtoWrapper(
+        PipelineTemplateTypeDefinition.WrapperType wrapper,
+        String domainExpr
+    ) {
+        return basePackage + ".grpc.PipelineTypes." + wrapper.name() + ".newBuilder().setValue("
+            + toProtoScalar(wrapper.wraps().name(), domainExpr + ".value()") + ").build()";
     }
 
     private String mapNullableValue(BoundField field, String value,
@@ -364,13 +438,22 @@ final class CanonicalRecordTransportRenderer {
     }
 
     private String dtoJavaType(PipelineTemplateTypeDefinition.Field field) {
-        if (field.type() instanceof PipelineTemplateTypeReference.MapType map) {
+        PipelineTemplateTypeReference resolvedType = resolveFieldType(field.type());
+        if (resolvedType instanceof PipelineTemplateTypeReference.MapType map) {
             return "java.util.Map<" + scalarTypes.typeName(map.keyType().name()) + ", "
                 + scalarTypes.typeName(map.valueType().name()) + ">";
         }
-        String type = field.type() instanceof PipelineTemplateTypeReference.Scalar scalar
-            ? scalarTypes.typeName(scalar.name())
-            : basePackage + ".dto." + field.type().name() + "Dto";
+        String type;
+        if (resolvedType instanceof PipelineTemplateTypeReference.Scalar scalar) {
+            type = scalarTypes.typeName(scalar.name());
+        } else {
+            Optional<PipelineTemplateTypeDefinition.WrapperType> wrapper = namedWrapper(resolvedType);
+            if (wrapper.isPresent()) {
+                type = scalarTypes.typeName(wrapper.orElseThrow().wraps().name());
+            } else {
+                type = basePackage + ".dto." + resolvedType.name() + "Dto";
+            }
+        }
         if (nullable(field)) {
             return "org.pipelineframework.type.CanonicalFieldValue<" + type + ">";
         }
@@ -380,8 +463,9 @@ final class CanonicalRecordTransportRenderer {
         return field.repeated() ? "java.util.List<" + type + ">" : type;
     }
 
-    private boolean optionalNonNullScalar(PipelineTemplateTypeDefinition.Field field) {
-        return field.type() instanceof PipelineTemplateTypeReference.Scalar && optionalNonNull(field);
+    private boolean optionalNonNullNonMap(PipelineTemplateTypeDefinition.Field field) {
+        return optionalNonNull(field)
+            && !(resolveFieldType(field.type()) instanceof PipelineTemplateTypeReference.MapType);
     }
 
     private boolean optionalNonNull(PipelineTemplateTypeDefinition.Field field) {
@@ -390,14 +474,37 @@ final class CanonicalRecordTransportRenderer {
             && field.nullability() == org.pipelineframework.config.template.PipelineFieldNullability.NON_NULL;
     }
 
-    private java.util.Optional<PipelineTemplateTypeDefinition.RecordType> namedRecord(PipelineTemplateTypeReference reference) {
-        if (!(reference instanceof PipelineTemplateTypeReference.Named
-            || reference instanceof PipelineTemplateTypeReference.Contributed)) {
-            return java.util.Optional.empty();
+    private PipelineTemplateTypeReference resolveFieldType(PipelineTemplateTypeReference reference) {
+        return typeModel.resolveAliases(reference);
+    }
+
+    private Optional<PipelineTemplateTypeDefinition.RecordType> namedRecord(PipelineTemplateTypeReference reference) {
+        PipelineTemplateTypeReference resolved = resolveFieldType(reference);
+        if (!(resolved instanceof PipelineTemplateTypeReference.Named
+            || resolved instanceof PipelineTemplateTypeReference.Contributed)) {
+            return Optional.empty();
         }
-        return typeModel.definition(reference.name())
+        return typeModel.definition(resolved.name())
             .filter(PipelineTemplateTypeDefinition.RecordType.class::isInstance)
             .map(PipelineTemplateTypeDefinition.RecordType.class::cast);
+    }
+
+    private Optional<PipelineTemplateTypeDefinition.WrapperType> namedWrapper(PipelineTemplateTypeReference reference) {
+        PipelineTemplateTypeReference resolved = resolveFieldType(reference);
+        if (!(resolved instanceof PipelineTemplateTypeReference.Named
+            || resolved instanceof PipelineTemplateTypeReference.Contributed)) {
+            return Optional.empty();
+        }
+        return typeModel.definition(resolved.name())
+            .filter(PipelineTemplateTypeDefinition.WrapperType.class::isInstance)
+            .map(PipelineTemplateTypeDefinition.WrapperType.class::cast);
+    }
+
+    private TypeMirror unwrapContainerMirror(BoundField field) {
+        return field.definition().repeated()
+            ? typeArgument(field.javaType())
+            : (optionalNonNull(field.definition()) || nullable(field.definition()))
+                ? typeArgument(field.javaType()) : field.javaType();
     }
 
     private TypeMirror typeArgument(TypeMirror mirror) {
@@ -416,13 +523,14 @@ final class CanonicalRecordTransportRenderer {
     }
 
     private String grpcSetter(BoundField field) {
-        if (field.definition().type() instanceof PipelineTemplateTypeReference.MapType) {
-            return "putAll" + grpcMapAccessorSuffix(field);
+        String suffix = grpcAccessorSuffix(field);
+        if (resolveFieldType(field.definition().type()) instanceof PipelineTemplateTypeReference.MapType) {
+            return "putAll" + suffix;
         }
-        return (field.definition().repeated() ? "addAll" : "set") + capitalized(field.definition().name());
+        return (field.definition().repeated() ? "addAll" : "set") + suffix;
     }
 
-    private String grpcMapAccessorSuffix(BoundField field) {
+    private String grpcAccessorSuffix(BoundField field) {
         return PipelineJavaProtoFieldNames.accessorSuffix(
             PipelineIdlStateResolver.toProtoFieldName(field.definition().name()));
     }
@@ -443,26 +551,31 @@ final class CanonicalRecordTransportRenderer {
     }
 
     private boolean usesPayloadReference(PipelineTemplateTypeDefinition.RecordType record) {
-        return record.fields().stream().anyMatch(field ->
-            field.type() instanceof PipelineTemplateTypeReference.Scalar scalar
-                && "payload_ref".equals(scalar.name()));
+        return record.fields().stream().anyMatch(field -> {
+            PipelineTemplateTypeReference resolved = resolveFieldType(field.type());
+            if (resolved instanceof PipelineTemplateTypeReference.Scalar scalar) {
+                return "payload_ref".equals(scalar.name());
+            }
+            return namedWrapper(resolved)
+                .map(wrapper -> "payload_ref".equals(wrapper.wraps().name()))
+                .orElse(false);
+        });
     }
 
     private Path sourcePath(ClassName type) {
         return context.outputDir().resolve(type.packageName().replace('.', '/')).resolve(type.simpleName() + ".java");
     }
 
-    private void write(Path output, String source) throws IOException {
+    private void writeIfChanged(Path output, String source) throws IOException {
         Files.createDirectories(output.getParent());
+        if (Files.exists(output) && Files.readString(output).equals(source)) {
+            return;
+        }
         Files.writeString(output, source);
     }
 
     private String header(String packageName) {
         return "package " + packageName + ";\n\n";
-    }
-
-    private String capitalized(String value) {
-        return Character.toUpperCase(value.charAt(0)) + value.substring(1);
     }
 
     private record BoundRecord(CanonicalTransportTypeBinding binding, List<BoundField> fields) {

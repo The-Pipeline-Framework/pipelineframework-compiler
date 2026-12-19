@@ -160,11 +160,17 @@ public class GrpcJavaTypeResolver {
             ? fileDescriptor.getOptions().getJavaPackage()
             : fileDescriptor.getPackage();
 
-        String messageName = messageDescriptor.getName();
+        // Collect nested message hierarchy from outermost to innermost (e.g. [Envelope, Item])
+        java.util.ArrayDeque<String> nestedNames = new java.util.ArrayDeque<>();
+        for (Descriptors.Descriptor current = messageDescriptor; current != null; current = current.getContainingType()) {
+            nestedNames.addFirst(current.getName());
+        }
+        String topMessageName = nestedNames.removeFirst();
+        String[] innerMessageNames = nestedNames.toArray(String[]::new);
 
         // Handle java_multiple_files
         if (fileDescriptor.getOptions().getJavaMultipleFiles()) {
-            return ClassName.get(javaPkg, messageName);
+            return ClassName.get(javaPkg, topMessageName, innerMessageNames);
         }
 
         // Determine outer class name
@@ -189,7 +195,10 @@ public class GrpcJavaTypeResolver {
             outerClassName = sb.toString();
         }
 
-        return ClassName.get(javaPkg, outerClassName, messageName);
+        String[] allNestedUnderOuter = new String[innerMessageNames.length + 1];
+        allNestedUnderOuter[0] = topMessageName;
+        System.arraycopy(innerMessageNames, 0, allNestedUnderOuter, 1, innerMessageNames.length);
+        return ClassName.get(javaPkg, outerClassName, allNestedUnderOuter);
     }
 
     /**
@@ -242,17 +251,9 @@ public class GrpcJavaTypeResolver {
             packageName = serviceDescriptor.getFile().getPackage();
         }
 
-        // Use javaOuterClassname from proto options if set, otherwise derive from service name
-        String outerClassName;
-        String javaOuterClassname = serviceDescriptor.getFile().getOptions().getJavaOuterClassname(); // Get from proto options
-
-        if (!javaOuterClassname.isEmpty()) {
-            outerClassName = javaOuterClassname; // Use the explicitly defined outer class name
-        } else {
-            // For mutiny gRPC services, the outer class follows the pattern: Mutiny${ServiceName}ServiceGrpc
-            // where ServiceName is the name of the gRPC service (e.g., ProcessFolderService)
-            outerClassName = "Mutiny" + serviceDescriptor.getName() + "Grpc";
-        }
+        // Mutiny gRPC service classes are always named Mutiny<ServiceName>Grpc regardless of
+        // java_outer_classname (which only names the protobuf message holder class).
+        String outerClassName = "Mutiny" + serviceDescriptor.getName() + "Grpc";
 
         if (!packageName.isEmpty()) {
             return packageName + "." + outerClassName;

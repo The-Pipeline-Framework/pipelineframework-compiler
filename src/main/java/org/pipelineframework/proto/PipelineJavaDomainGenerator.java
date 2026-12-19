@@ -73,12 +73,20 @@ public final class PipelineJavaDomainGenerator {
         generate(resolvedOutput, planner.plan(config, state));
     }
 
+    private static final String OWNERSHIP_MANIFEST = ".tpf-java-domain.manifest";
+    private static final java.util.Set<String> SHARED_ROOT_NAMES = java.util.Set.of(
+        "generated-sources", "generated", "target", "build", "src", "java", "main");
+
     void generate(Path outputDirectory, PipelineGenerationPlan plan) {
         Path resolvedOutputDirectory = java.util.Objects.requireNonNull(outputDirectory, "outputDirectory");
         PipelineGenerationPlan resolvedPlan = java.util.Objects.requireNonNull(plan, "plan");
         PipelineJavaDomainRenderer renderer = new PipelineJavaDomainRenderer();
-        removeStaleJavaSources(resolvedOutputDirectory);
-        for (PipelineJavaDomainRenderer.RenderedSource source : renderer.render(resolvedPlan)) {
+        List<PipelineJavaDomainRenderer.RenderedSource> renderedSources = renderer.render(resolvedPlan);
+        java.util.Set<Path> currentRelativePaths = renderedSources.stream()
+            .map(source -> source.relativePath().normalize())
+            .collect(java.util.stream.Collectors.toCollection(java.util.LinkedHashSet::new));
+        removeStaleJavaSources(resolvedOutputDirectory, resolvedPlan.basePackage() + ".domain", currentRelativePaths);
+        for (PipelineJavaDomainRenderer.RenderedSource source : renderedSources) {
             Path outputPath = resolvedOutputDirectory.resolve(source.relativePath());
             try {
                 Files.createDirectories(outputPath.getParent());
@@ -87,6 +95,7 @@ public final class PipelineJavaDomainGenerator {
                 throw new IllegalStateException("Unable to write generated Java domain source: " + outputPath, e);
             }
         }
+        writeOwnershipManifest(resolvedOutputDirectory, currentRelativePaths);
     }
 
     private Path resolveConfigPath(Path moduleDir, Optional<Path> explicit) {
@@ -108,11 +117,45 @@ public final class PipelineJavaDomainGenerator {
         return configPath.getParent().resolve(stateFileName);
     }
 
-    private void removeStaleJavaSources(Path outputDirectory) {
+    private void removeStaleJavaSources(Path outputDirectory, String domainPackage, java.util.Set<Path> currentRelativePaths) {
         if (!Files.isDirectory(outputDirectory)) {
             return;
         }
-        try (Stream<Path> paths = Files.walk(outputDirectory)) {
+        Path manifestPath = outputDirectory.resolve(OWNERSHIP_MANIFEST);
+        if (Files.isRegularFile(manifestPath)) {
+            try {
+                Path normalizedRoot = outputDirectory.toAbsolutePath().normalize();
+                for (String line : Files.readAllLines(manifestPath)) {
+                    String trimmed = line.trim();
+                    if (trimmed.isEmpty()) {
+                        continue;
+                    }
+                    Path relative = Path.of(trimmed).normalize();
+                    if (relative.isAbsolute() || relative.startsWith("..") || currentRelativePaths.contains(relative)) {
+                        continue;
+                    }
+                    Path candidate = normalizedRoot.resolve(relative).normalize();
+                    if (candidate.startsWith(normalizedRoot)) {
+                        Files.deleteIfExists(candidate);
+                    }
+                }
+            } catch (IOException e) {
+                throw new IllegalStateException("Unable to remove stale generated Java domain sources from " + outputDirectory, e);
+            }
+            return;
+        }
+        // Without a prior ownership manifest: if outputDirectory is a shared root (e.g. target/generated-sources),
+        // restrict cleanup strictly to the generator's own domain package directory so sibling generators
+        // (protobuf, MapStruct, annotation processors) are never deleted.
+        Path dirName = outputDirectory.toAbsolutePath().normalize().getFileName();
+        boolean sharedRoot = dirName != null && SHARED_ROOT_NAMES.contains(dirName.toString());
+        Path cleanupRoot = sharedRoot
+            ? outputDirectory.resolve(domainPackage.replace('.', '/'))
+            : outputDirectory;
+        if (!Files.isDirectory(cleanupRoot)) {
+            return;
+        }
+        try (Stream<Path> paths = Files.walk(cleanupRoot)) {
             List<Path> staleSources = paths
                 .filter(Files::isRegularFile)
                 .filter(path -> path.getFileName().toString().endsWith(".java"))
@@ -122,6 +165,19 @@ public final class PipelineJavaDomainGenerator {
             }
         } catch (IOException e) {
             throw new IllegalStateException("Unable to remove stale generated Java domain sources from " + outputDirectory, e);
+        }
+    }
+
+    private void writeOwnershipManifest(Path outputDirectory, java.util.Set<Path> currentRelativePaths) {
+        try {
+            Files.createDirectories(outputDirectory);
+            List<String> lines = currentRelativePaths.stream()
+                .map(path -> path.toString().replace('\\', '/'))
+                .sorted()
+                .toList();
+            Files.write(outputDirectory.resolve(OWNERSHIP_MANIFEST), lines);
+        } catch (IOException e) {
+            throw new IllegalStateException("Unable to write Java domain ownership manifest in " + outputDirectory, e);
         }
     }
 

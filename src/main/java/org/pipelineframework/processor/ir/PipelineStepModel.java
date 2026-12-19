@@ -644,6 +644,16 @@ public record PipelineStepModel(
         return sideEffect && deploymentRole == DeploymentRole.ORCHESTRATOR_CLIENT ? generatedName : serviceName;
     }
 
+    /**
+     * Unique renderer binding key preserving owning definition identity for named definitions
+     * while keeping root-definition keys unchanged for backward compatibility.
+     */
+    public String rendererBindingKey() {
+        String base = artifactBindingName();
+        String logicalId = definition == null ? "$root" : definition.logicalId();
+        return "$root".equals(logicalId) ? base : logicalId + "::" + base;
+    }
+
     /** Pipeline-visible output after any deferred completion decorator has projected its result. */
     public TypeName pipelineOutputType() {
         return deferredCompletionSelection.map(DeferredCompletionSelection::finalOutputType)

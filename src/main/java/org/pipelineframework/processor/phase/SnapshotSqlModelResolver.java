@@ -34,11 +34,13 @@ import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.Modifier;
 import javax.lang.model.element.RecordComponentElement;
 import javax.lang.model.element.TypeElement;
+import javax.lang.model.element.TypeParameterElement;
 import javax.lang.model.element.VariableElement;
 import javax.lang.model.type.ArrayType;
 import javax.lang.model.type.DeclaredType;
 import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
+import javax.lang.model.type.TypeVariable;
 
 /**
  * Resolves and validates the compile-time SQL snapshot model for a persisted TPF record or
@@ -591,6 +593,14 @@ final class SnapshotSqlModelResolver {
     }
 
     private static Optional<TypeMirror> findColumnCodecWireType(TypeElement element, Set<String> visited) {
+        return findColumnCodecWireType(element, Map.of(), visited);
+    }
+
+    private static Optional<TypeMirror> findColumnCodecWireType(
+        TypeElement element,
+        Map<String, TypeMirror> typeSubstitutions,
+        Set<String> visited
+    ) {
         if (element == null || !visited.add(element.getQualifiedName().toString())) {
             return Optional.empty();
         }
@@ -601,11 +611,12 @@ final class SnapshotSqlModelResolver {
                     if (COLUMN_CODEC_INTERFACE.equals(ifaceEl.getQualifiedName().toString())) {
                         List<? extends TypeMirror> args = declared.getTypeArguments();
                         if (args != null && args.size() == 2) {
-                            return Optional.of(args.get(1));
+                            return Optional.of(substituteTypeMirror(args.get(1), typeSubstitutions));
                         }
                         return Optional.empty();
                     }
-                    Optional<TypeMirror> nested = findColumnCodecWireType(ifaceEl, visited);
+                    Map<String, TypeMirror> nextSubstitutions = buildSubstitutions(ifaceEl, declared, typeSubstitutions);
+                    Optional<TypeMirror> nested = findColumnCodecWireType(ifaceEl, nextSubstitutions, visited);
                     if (nested.isPresent()) {
                         return nested;
                     }
@@ -616,9 +627,40 @@ final class SnapshotSqlModelResolver {
         if (superMirror != null && superMirror.getKind() == TypeKind.DECLARED
             && ((DeclaredType) superMirror).asElement() instanceof TypeElement superEl
             && !"java.lang.Object".equals(superEl.getQualifiedName().toString())) {
-            return findColumnCodecWireType(superEl, visited);
+            Map<String, TypeMirror> nextSubstitutions =
+                buildSubstitutions(superEl, (DeclaredType) superMirror, typeSubstitutions);
+            return findColumnCodecWireType(superEl, nextSubstitutions, visited);
         }
         return Optional.empty();
+    }
+
+    private static Map<String, TypeMirror> buildSubstitutions(
+        TypeElement targetElement,
+        DeclaredType targetDeclared,
+        Map<String, TypeMirror> currentSubstitutions
+    ) {
+        List<? extends TypeParameterElement> params = targetElement.getTypeParameters();
+        List<? extends TypeMirror> args = targetDeclared.getTypeArguments();
+        if (params == null || args == null || params.isEmpty() || params.size() != args.size()) {
+            return Map.of();
+        }
+        Map<String, TypeMirror> next = new LinkedHashMap<>();
+        for (int i = 0; i < params.size(); i++) {
+            String paramName = params.get(i).getSimpleName().toString();
+            next.put(paramName, substituteTypeMirror(args.get(i), currentSubstitutions));
+        }
+        return next;
+    }
+
+    private static TypeMirror substituteTypeMirror(TypeMirror mirror, Map<String, TypeMirror> substitutions) {
+        if (mirror == null || substitutions.isEmpty()) {
+            return mirror;
+        }
+        if (mirror.getKind() == TypeKind.TYPEVAR && mirror instanceof TypeVariable typeVar) {
+            String name = typeVar.asElement().getSimpleName().toString();
+            return substitutions.getOrDefault(name, mirror);
+        }
+        return mirror;
     }
 
     private static Optional<String> mapCodecWireTypeToSqlType(TypeMirror wireType, boolean json) {

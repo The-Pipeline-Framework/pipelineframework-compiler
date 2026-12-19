@@ -144,7 +144,7 @@ class ClientStepRendererTest {
             String source = java.nio.file.Files.readString(
                 tempDir.resolve("com/example/pipeline/TestGrpcClientStep.java"));
             assertTrue(source.contains(v3StepContract(shape)));
-            assertTrue(source.contains("PipelineTypes.MutinyTestServiceStub"));
+            assertTrue(source.contains("MutinyTestServiceGrpc.MutinyTestServiceStub"));
             assertTrue(source.contains("PipelineDomainProtoAdapters.toProto"));
             assertTrue(source.contains("PipelineDomainProtoAdapters.fromProto"));
             assertTrue(!source.contains("Mapper<"));

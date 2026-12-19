@@ -98,6 +98,93 @@ public class GcpOrchestratorRenderer extends AbstractOrchestratorFunctionHandler
     @Override
     protected String getExecutionIdExpression() { return "request.getFirstHeader($S).orElseGet(() -> $T.randomUUID().toString())"; }
 
+    @Override
+    protected MethodSpec buildHandlerMethod(
+        String basePackage,
+        String inputTypeName,
+        String outputTypeName,
+        ClassName inputDto,
+        ClassName outputDto,
+        TypeName inputEventType,
+        TypeName handlerOutputType,
+        ClassName resourceType,
+        String localInvokeDelegate,
+        boolean streamingInput,
+        boolean streamingOutput,
+        boolean hasHandlerInterface
+    ) {
+        ClassName objectMapper = ClassName.get("tools.jackson.databind", "ObjectMapper");
+        ClassName jsonMapper = ClassName.get("tools.jackson.databind.json", "JsonMapper");
+        ClassName deserializationFeature = ClassName.get("tools.jackson.databind", "DeserializationFeature");
+        TypeName deserializeType = streamingInput ? ParameterizedTypeName.get(ClassName.get(List.class), inputDto) : inputDto;
+
+        MethodSpec.Builder method = MethodSpec.methodBuilder("service")
+            .addAnnotation(Override.class)
+            .addModifiers(Modifier.PUBLIC)
+            .returns(TypeName.VOID)
+            .addParameter(HTTP_REQUEST, "request")
+            .addParameter(HTTP_RESPONSE, "response")
+            .addException(Exception.class)
+            .addStatement("$T mapper = $T.builder().enable($T.FAIL_ON_UNKNOWN_PROPERTIES).build()",
+                objectMapper, jsonMapper, deserializationFeature)
+            .beginControlFlow("try");
+
+        if (streamingInput) {
+            method.addStatement("$T inputItems = mapper.readValue(request.getReader(), mapper.getTypeFactory().constructCollectionType($T.class, $T.class))",
+                deserializeType, List.class, inputDto);
+            method.addStatement("$T input = $T.createFrom().iterable(inputItems)", inputEventType, MULTI);
+        } else {
+            method.addStatement("$T input = mapper.readValue(request.getReader(), $T.class)", inputDto, inputDto);
+        }
+
+        method
+            .addStatement("$T transportContext = $T.of("
+                + "request.getFirstHeader($S).orElse($T.randomUUID().toString()), "
+                + "$S, $S, $T.of("
+                + "$T.ATTR_CORRELATION_ID, request.getFirstHeader($S).orElse($T.randomUUID().toString()), "
+                + "$T.ATTR_EXECUTION_ID, request.getFirstHeader($S).orElse($T.randomUUID().toString()), "
+                + "$T.ATTR_RETRY_ATTEMPT, $T.getProperty($S, $S), "
+                + "$T.ATTR_DISPATCH_TS_EPOCH_MS, $T.toString($T.currentTimeMillis())))",
+                FUNCTION_TRANSPORT_CONTEXT, FUNCTION_TRANSPORT_CONTEXT,
+                "X-Cloud-Trace-Context", ClassName.get("java.util", "UUID"),
+                ORCHESTRATOR_PREFIX + inputTypeName, INVOKE_STEP, ClassName.get("java.util", "Map"),
+                FUNCTION_TRANSPORT_CONTEXT, "X-Cloud-Trace-Context", ClassName.get("java.util", "UUID"),
+                FUNCTION_TRANSPORT_CONTEXT, "X-Cloud-Trace-Context", ClassName.get("java.util", "UUID"),
+                FUNCTION_TRANSPORT_CONTEXT, ClassName.get(System.class), "tpf.transport.retry-attempt", "0",
+                FUNCTION_TRANSPORT_CONTEXT, ClassName.get(Long.class), ClassName.get(System.class))
+            .addStatement("$T<$T, $T> source = new $T<>($S, $S)",
+                FUNCTION_SOURCE_ADAPTER, inputEventType, inputDto,
+                selectSourceAdapter(streamingInput, DEFAULT_UNARY_SOURCE_ADAPTER, MULTI_SOURCE_ADAPTER),
+                ORCHESTRATOR_PREFIX + inputTypeName, API_VERSION)
+            .addStatement("$T<$T, $T> invokeLocal = new $T<$T, $T>($L, $S, $S)",
+                FUNCTION_INVOKE_ADAPTER, inputDto, outputDto,
+                selectInvokeAdapter(streamingInput, streamingOutput,
+                    LOCAL_UNARY_INVOKE_ADAPTER, LOCAL_ONE_TO_MANY_INVOKE_ADAPTER,
+                    LOCAL_MANY_TO_ONE_INVOKE_ADAPTER, LOCAL_MANY_TO_MANY_INVOKE_ADAPTER),
+                inputDto, outputDto, localInvokeDelegate,
+                ORCHESTRATOR_PREFIX + outputTypeName, API_VERSION)
+            .addStatement("$T<$T, $T> invokeRemote = new $T<>()",
+                FUNCTION_INVOKE_ADAPTER, inputDto, outputDto, HTTP_REMOTE_INVOKE_ADAPTER)
+            .addStatement("$T<$T, $T> invoke = new $T<>(invokeLocal, invokeRemote)",
+                FUNCTION_INVOKE_ADAPTER, inputDto, outputDto, INVOCATION_MODE_ROUTING_INVOKE_ADAPTER)
+            .addStatement("$T<$T, $T> sink = new $T<>()",
+                FUNCTION_SINK_ADAPTER, outputDto, handlerOutputType,
+                selectSinkAdapter(streamingOutput, DEFAULT_UNARY_SINK_ADAPTER, COLLECT_LIST_SINK_ADAPTER))
+            .addStatement("$T result = $T.$L(input, transportContext, source, invoke, sink)",
+                handlerOutputType,
+                bridgeClass(streamingInput, streamingOutput, UNARY_FUNCTION_TRANSPORT_BRIDGE, FUNCTION_TRANSPORT_BRIDGE),
+                bridgeMethodName(streamingInput, streamingOutput))
+            .addStatement("response.setStatusCode(200)")
+            .addStatement("response.getWriter().write(mapper.writeValueAsString(result))")
+            .nextControlFlow("catch (Exception e)")
+            .addStatement("response.setStatusCode(500)")
+            .addStatement("response.getWriter().write(mapper.writeValueAsString($T.of(\"error\", e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName())))",
+                ClassName.get("java.util", "Map"))
+            .endControlFlow();
+
+        return method.build();
+    }
+
     /**
      * Generates and writes GCP-specific orchestrator HTTP handler and request DTO classes for async execution.
      *

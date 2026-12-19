@@ -386,7 +386,9 @@ final class PhpStubRenderer {
             sb.append("// Canonical wrapper ").append(wrapper.name())
                 .append(" -> ").append(phpScalar(wrapper.wraps().name()));
             if (!wrapper.constraints().allowedValues().isEmpty()) {
-                sb.append(" (allowed: ").append(wrapper.constraints().allowedValues()).append(")");
+                sb.append(" (allowed: ")
+                    .append(sanitizePhpComment(String.valueOf(wrapper.constraints().allowedValues())))
+                    .append(")");
             }
             sb.append("\n\n");
         } else if (def instanceof PipelineTemplateTypeDefinition.AliasType alias) {
@@ -1870,7 +1872,15 @@ final class PhpStubRenderer {
         return Character.toUpperCase(camel.charAt(0)) + camel.substring(1);
     }
 
+    private static String sanitizePhpComment(String value) {
+        return value.replace("\r", "\\r").replace("\n", "\\n");
+    }
+
     private static String escapePhp(String value) {
-        return value.replace("\\", "\\\\").replace("'", "\\'");
+        return value
+            .replace("\\", "\\\\")
+            .replace("'", "\\'")
+            .replace("\r", "\\r")
+            .replace("\n", "\\n");
     }
 }

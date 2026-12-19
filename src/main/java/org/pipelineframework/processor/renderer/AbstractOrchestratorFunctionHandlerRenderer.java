@@ -289,10 +289,27 @@ protected AbstractOrchestratorFunctionHandlerRenderer() {}
             .addParameter(inputEventType, "input")
             .addParameter(getContextClassName(), "context")
             .beginControlFlow("try");
+
+        methodBuilder.addStatement("$L", buildTransportContextStatement());
+        methodBuilder.addStatement("$T<$T, $T> source = new $T<>($S, $S)", FUNCTION_SOURCE_ADAPTER, inputEventType, inputDto, selectSourceAdapter(streamingInput, DEFAULT_UNARY_SOURCE_ADAPTER, MULTI_SOURCE_ADAPTER), ORCHESTRATOR_PREFIX + inputTypeName, API_VERSION);
+        methodBuilder.addStatement("$T<$T, $T> invokeLocal = new $T<$T, $T>($L, $S, $S)", FUNCTION_INVOKE_ADAPTER, inputDto, outputDto, selectInvokeAdapter(streamingInput, streamingOutput, LOCAL_UNARY_INVOKE_ADAPTER, LOCAL_ONE_TO_MANY_INVOKE_ADAPTER, LOCAL_MANY_TO_ONE_INVOKE_ADAPTER, LOCAL_MANY_TO_MANY_INVOKE_ADAPTER), inputDto, outputDto, localInvokeDelegate, ORCHESTRATOR_PREFIX + outputTypeName, API_VERSION);
+        methodBuilder.addStatement("$T<$T, $T> invokeRemote = new $T<>()", FUNCTION_INVOKE_ADAPTER, inputDto, outputDto, HTTP_REMOTE_INVOKE_ADAPTER);
+        methodBuilder.addStatement("$T<$T, $T> invoke = new $T<>(invokeLocal, invokeRemote)", FUNCTION_INVOKE_ADAPTER, inputDto, outputDto, INVOCATION_MODE_ROUTING_INVOKE_ADAPTER);
+        methodBuilder.addStatement("$T<$T, $T> sink = new $T<>()", FUNCTION_SINK_ADAPTER, outputDto, handlerOutputType, selectSinkAdapter(streamingOutput, DEFAULT_UNARY_SINK_ADAPTER, COLLECT_LIST_SINK_ADAPTER));
+        methodBuilder.addStatement("return $T.$L(input, transportContext, source, invoke, sink)", bridgeClass(streamingInput, streamingOutput, UNARY_FUNCTION_TRANSPORT_BRIDGE, FUNCTION_TRANSPORT_BRIDGE), bridgeMethodName(streamingInput, streamingOutput));
+        methodBuilder.nextControlFlow("catch (Exception e)");
+        methodBuilder.addStatement("throw new RuntimeException(\"Failed handleRequest -> resource.run for input DTO\", e)");
+        methodBuilder.endControlFlow();
         
-        // Build transport context statement with hardcoded AWS Lambda expressions
-        // Note: For full multi-cloud support, this should use CodeBlock with collected arguments
-        methodBuilder.addStatement("$T transportContext = $T.of("
+        return methodBuilder.build();
+    }
+
+    /**
+     * Builds the provider-specific {@code FunctionTransportContext} construction statement for {@code handleRequest}.
+     * Defaults to AWS Lambda {@code Context} accessors; non-AWS providers override this or {@code buildHandlerMethod}.
+     */
+    protected com.squareup.javapoet.CodeBlock buildTransportContextStatement() {
+        return com.squareup.javapoet.CodeBlock.of("$T transportContext = $T.of("
             + "context != null ? context.getAwsRequestId() : $S, "
             + "context != null ? context.getFunctionName() : $S, "
             + "$S, $T.of("
@@ -306,17 +323,6 @@ protected AbstractOrchestratorFunctionHandlerRenderer() {}
             FUNCTION_TRANSPORT_CONTEXT, ClassName.get("java.util", "UUID"),
             FUNCTION_TRANSPORT_CONTEXT, ClassName.get(System.class), "tpf.transport.retry-attempt", "0",
             FUNCTION_TRANSPORT_CONTEXT, ClassName.get(Long.class), ClassName.get(System.class));
-        methodBuilder.addStatement("$T<$T, $T> source = new $T<>($S, $S)", FUNCTION_SOURCE_ADAPTER, inputEventType, inputDto, selectSourceAdapter(streamingInput, DEFAULT_UNARY_SOURCE_ADAPTER, MULTI_SOURCE_ADAPTER), ORCHESTRATOR_PREFIX + inputTypeName, API_VERSION);
-        methodBuilder.addStatement("$T<$T, $T> invokeLocal = new $T<$T, $T>($L, $S, $S)", FUNCTION_INVOKE_ADAPTER, inputDto, outputDto, selectInvokeAdapter(streamingInput, streamingOutput, LOCAL_UNARY_INVOKE_ADAPTER, LOCAL_ONE_TO_MANY_INVOKE_ADAPTER, LOCAL_MANY_TO_ONE_INVOKE_ADAPTER, LOCAL_MANY_TO_MANY_INVOKE_ADAPTER), inputDto, outputDto, localInvokeDelegate, ORCHESTRATOR_PREFIX + outputTypeName, API_VERSION);
-        methodBuilder.addStatement("$T<$T, $T> invokeRemote = new $T<>()", FUNCTION_INVOKE_ADAPTER, inputDto, outputDto, HTTP_REMOTE_INVOKE_ADAPTER);
-        methodBuilder.addStatement("$T<$T, $T> invoke = new $T<>(invokeLocal, invokeRemote)", FUNCTION_INVOKE_ADAPTER, inputDto, outputDto, INVOCATION_MODE_ROUTING_INVOKE_ADAPTER);
-        methodBuilder.addStatement("$T<$T, $T> sink = new $T<>()", FUNCTION_SINK_ADAPTER, outputDto, handlerOutputType, selectSinkAdapter(streamingOutput, DEFAULT_UNARY_SINK_ADAPTER, COLLECT_LIST_SINK_ADAPTER));
-        methodBuilder.addStatement("return $T.$L(input, transportContext, source, invoke, sink)", bridgeClass(streamingInput, streamingOutput, UNARY_FUNCTION_TRANSPORT_BRIDGE, FUNCTION_TRANSPORT_BRIDGE), bridgeMethodName(streamingInput, streamingOutput));
-        methodBuilder.nextControlFlow("catch (Exception e)");
-        methodBuilder.addStatement("throw new RuntimeException(\"Failed handleRequest -> resource.run for input DTO\", e)");
-        methodBuilder.endControlFlow();
-        
-        return methodBuilder.build();
     }
 
     /**

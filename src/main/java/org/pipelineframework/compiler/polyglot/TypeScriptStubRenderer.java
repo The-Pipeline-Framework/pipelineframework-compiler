@@ -576,13 +576,19 @@ final class TypeScriptStubRenderer {
         sb.append("  const maxBodyBytes = options.maxBodyBytes ?? 4 * 1024 * 1024;\n");
         sb.append("  const maxSkewMs = options.signatureToleranceMs ?? 120_000;\n");
         sb.append("  const server = http.createServer(async (req, res) => {\n");
-        sb.append("    const url = new URL(req.url ?? '/', 'http://127.0.0.1');\n");
-        sb.append("    const path = url.pathname;\n");
-        sb.append("    if (req.method !== 'POST') {\n");
-        sb.append("      sendJson(res, 405, { status: 'ERROR', disposition: 'UNCLASSIFIED', code: 'METHOD_NOT_ALLOWED', message: 'POST required' });\n");
-        sb.append("      return;\n");
-        sb.append("    }\n");
         sb.append("    try {\n");
+        sb.append("      let url: URL;\n");
+        sb.append("      try {\n");
+        sb.append("        url = new URL(req.url ?? '/', 'http://127.0.0.1');\n");
+        sb.append("      } catch {\n");
+        sb.append("        sendJson(res, 400, { status: 'ERROR', disposition: 'UNCLASSIFIED', code: 'BAD_REQUEST', message: 'Invalid request URL' });\n");
+        sb.append("        return;\n");
+        sb.append("      }\n");
+        sb.append("      const path = url.pathname;\n");
+        sb.append("      if (req.method !== 'POST') {\n");
+        sb.append("        sendJson(res, 405, { status: 'ERROR', disposition: 'UNCLASSIFIED', code: 'METHOD_NOT_ALLOWED', message: 'POST required' });\n");
+        sb.append("        return;\n");
+        sb.append("      }\n");
 
         // Foreign function routes
         for (CompiledStep step : plan.allForeignSteps()) {
@@ -621,17 +627,19 @@ final class TypeScriptStubRenderer {
                     sb.append("        res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });\n");
                     sb.append("        try {\n");
                     sb.append("          for await (const item of handlers.").append(step.handlerKey()).append("(input, ctx)) {\n");
-                    sb.append("            if (res.destroyed || res.writableEnded) return;\n");
-                    sb.append("            res.write(JSON.stringify({ event: 'item', outputTypeId: '").append(escapeJs(step.outputCanonicalTypeId()))
+                    sb.append("            const written = await writeChunkWithBackpressure(res, JSON.stringify({ event: 'item', outputTypeId: '").append(escapeJs(step.outputCanonicalTypeId()))
                         .append("', payload: encodeValue({ kind: 'named', id: '").append(escapeJs(step.outputCanonicalTypeId()))
                         .append("' }, item) }) + '\\n');\n");
+                    sb.append("            if (!written) return;\n");
                     sb.append("          }\n");
-                    sb.append("          res.write('{\"event\":\"complete\"}\\n');\n");
+                    sb.append("          await writeChunkWithBackpressure(res, '{\"event\":\"complete\"}\\n');\n");
                     sb.append("        } catch (err) {\n");
-                    sb.append("          const f = classifyFailure(err);\n");
-                    sb.append("          res.write(JSON.stringify({ event: 'error', ...f }) + '\\n');\n");
+                    sb.append("          if (!res.destroyed && !res.writableEnded) {\n");
+                    sb.append("            const f = classifyFailure(err);\n");
+                    sb.append("            await writeChunkWithBackpressure(res, JSON.stringify({ event: 'error', ...f }) + '\\n').catch(() => undefined);\n");
+                    sb.append("          }\n");
                     sb.append("        } finally {\n");
-                    sb.append("          res.end();\n");
+                    sb.append("          if (!res.writableEnded) res.end();\n");
                     sb.append("        }\n");
                     sb.append("        return;\n");
                 }
@@ -640,41 +648,9 @@ final class TypeScriptStubRenderer {
                     sb.append("        const ctx: FunctionContext = { stepId: '").append(escapeJs(step.stepId()))
                         .append("', stepIndex: ").append(step.stepIndex()).append(" };\n");
                     sb.append("        const rl = readline.createInterface({ input: req, crlfDelay: Infinity });\n");
-                    sb.append("        async function* streamInputs() {\n");
-                    sb.append("          let sawComplete = false;\n");
-                    sb.append("          for await (const line of rl) {\n");
-                    sb.append("            const trimmed = line.trim();\n");
-                    sb.append("            if (!trimmed) continue;\n");
-                    sb.append("            const frame = parseWithRawNumbers(trimmed) as Record<string, unknown>;\n");
-                    sb.append("            if (frame.event === 'complete') { sawComplete = true; break; }\n");
-                    sb.append("            if (frame.event === 'item') {\n");
-                    sb.append("              yield decodeValue({ kind: 'named', id: '").append(escapeJs(step.inputCanonicalTypeId()))
-                        .append("' }, frame.payload) as never;\n");
-                    sb.append("            }\n");
-                    sb.append("          }\n");
-                    sb.append("          if (!sawComplete) throw new TpfTransientError('TRUNCATED_STREAM', 'Missing complete sentinel');\n");
-                    sb.append("        }\n");
-                    sb.append("        try {\n");
-                    sb.append("          const output = await handlers.").append(step.handlerKey()).append("(streamInputs(), ctx);\n");
-                    sb.append("          sendJson(res, 200, { status: 'OK', outputTypeId: '").append(escapeJs(step.outputCanonicalTypeId()))
-                        .append("', payload: encodeValue({ kind: 'named', id: '").append(escapeJs(step.outputCanonicalTypeId()))
-                        .append("' }, output) });\n");
-                    sb.append("        } catch (err) {\n");
-                    sb.append("          const f = classifyFailure(err);\n");
-                    sb.append("          sendJson(res, 200, { status: 'ERROR', ...f });\n");
-                    sb.append("        }\n");
-                    sb.append("        return;\n");
-                }
-                case "MANY_TO_MANY" -> {
-                    sb.append("        if (!verifyHmac(req, path, Buffer.from(STREAMING_BODY_DIGEST_SENTINEL, 'utf8'), options.sharedSecret, maxSkewMs)) { sendJson(res, 401, { status: 'ERROR', code: 'UNAUTHORIZED' }); return; }\n");
-                    sb.append("        const ctx: FunctionContext = { stepId: '").append(escapeJs(step.stepId()))
-                        .append("', stepIndex: ").append(step.stepIndex()).append(" };\n");
-                    sb.append("        res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Transfer-Encoding': 'chunked' });\n");
-                    sb.append("        res.flushHeaders();\n");
-                    sb.append("        const rl = readline.createInterface({ input: req, crlfDelay: Infinity });\n");
                     sb.append("        const lineIterator = rl[Symbol.asyncIterator]();\n");
+                    sb.append("        let sawComplete = false;\n");
                     sb.append("        async function* streamInputs() {\n");
-                    sb.append("          let sawComplete = false;\n");
                     sb.append("          while (true) {\n");
                     sb.append("            const next = await lineIterator.next();\n");
                     sb.append("            if (next.done) break;\n");
@@ -690,6 +666,69 @@ final class TypeScriptStubRenderer {
                     sb.append("          }\n");
                     sb.append("          if (!sawComplete) throw new TpfTransientError('TRUNCATED_STREAM', 'Missing complete sentinel');\n");
                     sb.append("        }\n");
+                    sb.append("        async function drainUntilComplete() {\n");
+                    sb.append("          while (!sawComplete) {\n");
+                    sb.append("            const next = await lineIterator.next();\n");
+                    sb.append("            if (next.done) break;\n");
+                    sb.append("            const trimmed = next.value.trim();\n");
+                    sb.append("            if (!trimmed) continue;\n");
+                    sb.append("            const frame = parseWithRawNumbers(trimmed) as Record<string, unknown>;\n");
+                    sb.append("            if (frame.event === 'complete') { sawComplete = true; break; }\n");
+                    sb.append("            if (frame.event === 'error') { throw new TpfTransientError('UPSTREAM_ERROR', String(frame.message ?? 'Upstream stream failed')); }\n");
+                    sb.append("          }\n");
+                    sb.append("          if (!sawComplete) throw new TpfTransientError('TRUNCATED_STREAM', 'Missing complete sentinel');\n");
+                    sb.append("        }\n");
+                    sb.append("        try {\n");
+                    sb.append("          const output = await handlers.").append(step.handlerKey()).append("(streamInputs(), ctx);\n");
+                    sb.append("          await drainUntilComplete();\n");
+                    sb.append("          sendJson(res, 200, { status: 'OK', outputTypeId: '").append(escapeJs(step.outputCanonicalTypeId()))
+                        .append("', payload: encodeValue({ kind: 'named', id: '").append(escapeJs(step.outputCanonicalTypeId()))
+                        .append("' }, output) });\n");
+                    sb.append("        } catch (err) {\n");
+                    sb.append("          const f = classifyFailure(err);\n");
+                    sb.append("          sendJson(res, 200, { status: 'ERROR', ...f });\n");
+                    sb.append("        } finally {\n");
+                    sb.append("          rl.close();\n");
+                    sb.append("        }\n");
+                    sb.append("        return;\n");
+                }
+                case "MANY_TO_MANY" -> {
+                    sb.append("        if (!verifyHmac(req, path, Buffer.from(STREAMING_BODY_DIGEST_SENTINEL, 'utf8'), options.sharedSecret, maxSkewMs)) { sendJson(res, 401, { status: 'ERROR', code: 'UNAUTHORIZED' }); return; }\n");
+                    sb.append("        const ctx: FunctionContext = { stepId: '").append(escapeJs(step.stepId()))
+                        .append("', stepIndex: ").append(step.stepIndex()).append(" };\n");
+                    sb.append("        res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Transfer-Encoding': 'chunked' });\n");
+                    sb.append("        res.flushHeaders();\n");
+                    sb.append("        const rl = readline.createInterface({ input: req, crlfDelay: Infinity });\n");
+                    sb.append("        const lineIterator = rl[Symbol.asyncIterator]();\n");
+                    sb.append("        let sawComplete = false;\n");
+                    sb.append("        async function* streamInputs() {\n");
+                    sb.append("          while (true) {\n");
+                    sb.append("            const next = await lineIterator.next();\n");
+                    sb.append("            if (next.done) break;\n");
+                    sb.append("            const trimmed = next.value.trim();\n");
+                    sb.append("            if (!trimmed) continue;\n");
+                    sb.append("            const frame = parseWithRawNumbers(trimmed) as Record<string, unknown>;\n");
+                    sb.append("            if (frame.event === 'complete') { sawComplete = true; break; }\n");
+                    sb.append("            if (frame.event === 'error') { throw new TpfTransientError('UPSTREAM_ERROR', String(frame.message ?? 'Upstream stream failed')); }\n");
+                    sb.append("            if (frame.event === 'item') {\n");
+                    sb.append("              yield decodeValue({ kind: 'named', id: '").append(escapeJs(step.inputCanonicalTypeId()))
+                        .append("' }, frame.payload) as never;\n");
+                    sb.append("            }\n");
+                    sb.append("          }\n");
+                    sb.append("          if (!sawComplete) throw new TpfTransientError('TRUNCATED_STREAM', 'Missing complete sentinel');\n");
+                    sb.append("        }\n");
+                    sb.append("        async function drainUntilComplete() {\n");
+                    sb.append("          while (!sawComplete) {\n");
+                    sb.append("            const next = await lineIterator.next();\n");
+                    sb.append("            if (next.done) break;\n");
+                    sb.append("            const trimmed = next.value.trim();\n");
+                    sb.append("            if (!trimmed) continue;\n");
+                    sb.append("            const frame = parseWithRawNumbers(trimmed) as Record<string, unknown>;\n");
+                    sb.append("            if (frame.event === 'complete') { sawComplete = true; break; }\n");
+                    sb.append("            if (frame.event === 'error') { throw new TpfTransientError('UPSTREAM_ERROR', String(frame.message ?? 'Upstream stream failed')); }\n");
+                    sb.append("          }\n");
+                    sb.append("          if (!sawComplete) throw new TpfTransientError('TRUNCATED_STREAM', 'Missing complete sentinel');\n");
+                    sb.append("        }\n");
                     sb.append("        try {\n");
                     sb.append("          let itemCount = 0;\n");
                     sb.append("          for await (const item of handlers.").append(step.handlerKey()).append("(streamInputs(), ctx)) {\n");
@@ -699,6 +738,7 @@ final class TypeScriptStubRenderer {
                         .append("' }, item) }) + '\\n');\n");
                     sb.append("            if (!written) return;\n");
                     sb.append("          }\n");
+                    sb.append("          await drainUntilComplete();\n");
                     sb.append("          await writeChunkWithBackpressure(res, JSON.stringify({ event: 'complete', itemCount }) + '\\n');\n");
                     sb.append("        } catch (err) {\n");
                     sb.append("          if (!res.destroyed && !res.writableEnded) {\n");
@@ -865,6 +905,12 @@ final class TypeScriptStubRenderer {
     }
 
     private static String escapeJs(String value) {
-        return value.replace("\\", "\\\\").replace("'", "\\'");
+        return value
+            .replace("\\", "\\\\")
+            .replace("'", "\\'")
+            .replace("\r", "\\r")
+            .replace("\n", "\\n")
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029");
     }
 }

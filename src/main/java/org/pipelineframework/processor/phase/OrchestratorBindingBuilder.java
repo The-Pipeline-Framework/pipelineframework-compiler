@@ -110,6 +110,7 @@ class OrchestratorBindingBuilder {
         String cliName = orchestratorAnnotation == null ? null : NamingPolicy.emptyToNull(orchestratorAnnotation.name());
         String cliDescription = orchestratorAnnotation == null ? null : NamingPolicy.emptyToNull(orchestratorAnnotation.description());
         String cliVersion = orchestratorAnnotation == null ? null : NamingPolicy.emptyToNull(orchestratorAnnotation.version());
+        boolean generateCli = orchestratorAnnotation != null && orchestratorAnnotation.generateCli();
 
         String transport = (resolvedTransport == null || resolvedTransport.isBlank())
             ? config.transport()
@@ -127,7 +128,8 @@ class OrchestratorBindingBuilder {
             firstStreamingShape,
             cliName,
             cliDescription,
-            cliVersion
+            cliVersion,
+            generateCli
         );
     }
 

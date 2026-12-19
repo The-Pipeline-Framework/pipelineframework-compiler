@@ -184,7 +184,8 @@ public class PipelineGenerationPhase implements PipelineCompilationPhase {
         for (int stepIndex = 0; stepIndex < ctx.getStepModels().size(); stepIndex++) {
             PipelineStepModel model = ctx.getStepModels().get(stepIndex);
             // Check if this is a delegation step
-            Object externalAdapterBindingObj = bindingsMap.get(model.artifactBindingName() + "_external_adapter");
+            String bindingKey = model.rendererBindingKey();
+            Object externalAdapterBindingObj = bindingsMap.get(bindingKey + "_external_adapter");
             ExternalAdapterBinding externalAdapterBinding = null;
             if (externalAdapterBindingObj instanceof ExternalAdapterBinding) {
                 externalAdapterBinding = (ExternalAdapterBinding) externalAdapterBindingObj;
@@ -219,9 +220,9 @@ public class PipelineGenerationPhase implements PipelineCompilationPhase {
             }
 
             // Get the bindings for this model (for non-delegation steps)
-            String grpcBindingKey = model.artifactBindingName() + "_grpc";
-            String restBindingKey = model.artifactBindingName() + "_rest";
-            String localBindingKey = model.artifactBindingName() + "_local";
+            String grpcBindingKey = bindingKey + "_grpc";
+            String restBindingKey = bindingKey + "_rest";
+            String localBindingKey = bindingKey + "_local";
 
             Object grpcBindingObj = bindingsMap.get(grpcBindingKey);
             Object restBindingObj = bindingsMap.get(restBindingKey);
@@ -295,7 +296,7 @@ public class PipelineGenerationPhase implements PipelineCompilationPhase {
                 generateOrchestratorServer(
                     ctx,
                     descriptorSet,
-                    orchestratorBinding.cliName() != null, // Using cliName as indicator for CLI generation
+                    orchestratorBinding.generateCli(),
                     orchestratorGrpcRenderer,
                     orchestratorRestRenderer,
                     orchestratorFunctionHandlerRenderer,
