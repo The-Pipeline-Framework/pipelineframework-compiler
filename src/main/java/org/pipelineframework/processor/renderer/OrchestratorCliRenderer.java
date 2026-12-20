@@ -73,21 +73,14 @@ public class OrchestratorCliRenderer implements PipelineRenderer<OrchestratorBin
         ClassName objectIngestRunner = ClassName.get("org.pipelineframework.objectingest", "ObjectIngestRunner");
         ClassName objectIngestTelemetry = ClassName.get("org.pipelineframework.objectingest", "ObjectIngestTelemetry");
 
-        CanonicalTransportBindingPair normalizedTransport = v3 && binding.model() != null
-            ? CanonicalTransportBindingResolver.resolveAndEnsure(ctx, binding.model(), transportMode)
-            : CanonicalTransportBindingPair.empty();
-        ClassName inputDtoType = normalizedTransport.input().map(CanonicalTransportTypeBinding::restDtoType)
-            .orElseGet(() -> ClassName.get(
-                v3 ? binding.basePackage() + ".dto" : binding.basePackage() + ".common.dto",
-                binding.inputTypeName() + "Dto"));
+        ClassName inputDtoType = ClassName.get(binding.basePackage() + ".common.dto", binding.inputTypeName() + "Dto");
         TypeName inputType;
         if (restMode) {
             inputType = inputDtoType;
         } else if (localMode) {
-            inputType = resolveDomainInputType(binding, v3);
+            inputType = resolveDomainInputType(binding);
         } else {
-            inputType = normalizedTransport.input().<TypeName>map(CanonicalTransportTypeBinding::grpcType)
-                .orElseGet(() -> resolveGrpcInputType(binding, ctx));
+            inputType = resolveGrpcInputType(binding, ctx);
         }
         ParameterizedTypeName inputMultiType = ParameterizedTypeName.get(multi, inputType);
         TypeName deserializedInputType = v3 ? inputType : inputDtoType;
@@ -590,12 +583,8 @@ public class OrchestratorCliRenderer implements PipelineRenderer<OrchestratorBin
      * @param binding the orchestrator binding containing basePackage() and inputTypeName()
      * @return the TypeName of the domain input class (package: basePackage + ".common.domain", class: inputTypeName)
      */
-    private TypeName resolveDomainInputType(OrchestratorBinding binding, boolean v3) {
-        if (binding.model() != null && binding.model().inboundDomainType() != null) {
-            return binding.model().inboundDomainType();
-        }
-        String pkg = v3 ? binding.basePackage() + ".domain" : binding.basePackage() + ".common.domain";
-        return ClassName.get(pkg, binding.inputTypeName());
+    private TypeName resolveDomainInputType(OrchestratorBinding binding) {
+        return ClassName.get(binding.basePackage() + ".common.domain", binding.inputTypeName());
     }
 
     /**

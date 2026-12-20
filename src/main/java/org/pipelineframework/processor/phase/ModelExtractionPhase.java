@@ -2138,19 +2138,31 @@ public class ModelExtractionPhase implements PipelineCompilationPhase {
         String connectorIdentity = model.connectorOperationSelection() == null
             ? "null"
             : model.connectorOperationSelection()
-                .map(sel -> sel.binding()
-                    + "/" + sel.operation()
-                    + "@" + sel.providerMajorVersion()
-                    + ":" + sel.operationConfiguration()
-                    + ":" + sel.query()
-                    + ":" + sel.command())
+                .map(ModelExtractionPhase::connectorOperationIdentity)
+                .orElse("none");
+        String dynamicIdentity = model.dynamicOperationSelection() == null
+            ? "null"
+            : model.dynamicOperationSelection()
+                .map(sel -> sel.callables().stream()
+                    .map(c -> c.alias() + "=" + connectorOperationIdentity(c.operation()))
+                    .collect(java.util.stream.Collectors.joining(",")))
                 .orElse("none");
         return model.serviceClassName()
             + "|" + model.delegateService()
             + "|" + model.inboundDomainType()
             + "|" + model.outboundDomainType()
             + "|" + connectorIdentity
+            + "|" + dynamicIdentity
             + "|" + model.inlineExpression();
+    }
+
+    private static String connectorOperationIdentity(org.pipelineframework.processor.ir.ConnectorOperationSelection sel) {
+        return sel.binding()
+            + "/" + sel.operation()
+            + "@" + sel.providerMajorVersion()
+            + ":" + sel.operationConfiguration()
+            + ":" + sel.query()
+            + ":" + sel.command();
     }
 
     static List<PipelineStepModel> deduplicateByDefinitionServiceAndRole(List<PipelineStepModel> stepModels) {
