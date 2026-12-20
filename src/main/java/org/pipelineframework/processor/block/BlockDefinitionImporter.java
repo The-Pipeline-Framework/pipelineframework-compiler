@@ -123,11 +123,11 @@ public final class BlockDefinitionImporter {
 
         List<ImportedPipelineDefinition> provenance = new ArrayList<>();
         for (PackageSource source : packages) {
-            Map<String, String> packageAliases = new LinkedHashMap<>(unambiguousAliases);
-            source.definitions().forEach(definition -> packageAliases.put(definition.name(), definition.qualifiedId()));
+            Map<String, String> packageLocalAliases = new LinkedHashMap<>();
+            source.definitions().forEach(definition -> packageLocalAliases.put(definition.name(), definition.qualifiedId()));
             for (PackageDefinition definition : source.definitions()) {
                 Map<String, Object> normalized = mutableMap(definition.definition());
-                rewritePipelineReferences(normalized, Set.of(), importedByShortName, packageAliases);
+                rewriteDefinitionReferences(normalized, Set.of(), importedByShortName, packageLocalAliases, unambiguousAliases);
                 LinkedRequirements linkedRequirements = linkCapabilities
                     ? linkRequirements(definition, normalized, blockBindings, applicationConnectors)
                     : new LinkedRequirements(List.of(), List.of());
@@ -934,34 +934,86 @@ public final class BlockDefinitionImporter {
 
     private static void rewriteApplicationReferences(Map<String, Object> application, Set<String> localDefinitions,
                                                       Map<String, List<String>> importedByShortName,
-                                                      Map<String, String> aliases) {
-        rewritePipelineReferences(application, localDefinitions, importedByShortName, aliases);
+                                                      Map<String, String> unambiguousAliases) {
+        rewriteStepListReferences(application.get("steps"), localDefinitions, importedByShortName, Map.of(), unambiguousAliases);
+        Object pipelinesObj = application.get("pipelines");
+        if (pipelinesObj instanceof Map<?, ?> pipelines) {
+            for (Object definition : pipelines.values()) {
+                if (definition instanceof Map<?, ?> definitionMap) {
+                    rewriteDefinitionReferences(definitionMap, localDefinitions, importedByShortName, Map.of(), unambiguousAliases);
+                }
+            }
+        }
+    }
+
+    private static void rewriteDefinitionReferences(Map<?, ?> definition, Set<String> localDefinitions,
+                                                     Map<String, List<String>> importedByShortName,
+                                                     Map<String, String> localAliases,
+                                                     Map<String, String> unambiguousAliases) {
+        rewriteStepListReferences(definition.get("steps"), localDefinitions, importedByShortName, localAliases, unambiguousAliases);
     }
 
     @SuppressWarnings("unchecked")
-    private static void rewritePipelineReferences(Object node, Set<String> localDefinitions,
+    private static void rewriteStepListReferences(Object stepsObj, Set<String> localDefinitions,
                                                    Map<String, List<String>> importedByShortName,
-                                                   Map<String, String> aliases) {
-        if (node instanceof Map<?, ?> rawMap) {
-            Map<Object, Object> map = (Map<Object, Object>) rawMap;
-            Object reference = map.get("pipeline");
+                                                   Map<String, String> localAliases,
+                                                   Map<String, String> unambiguousAliases) {
+        if (!(stepsObj instanceof List<?> steps)) {
+            return;
+        }
+        for (Object item : steps) {
+            if (!(item instanceof Map<?, ?> rawStep)) {
+                continue;
+            }
+            Map<Object, Object> step = (Map<Object, Object>) rawStep;
+            Object reference = step.get("pipeline");
             if (reference != null) {
                 String logicalId = String.valueOf(reference).trim();
                 if (!"self".equals(logicalId) && !logicalId.contains("/") && !localDefinitions.contains(logicalId)) {
-                    List<String> candidates = importedByShortName.getOrDefault(logicalId, List.of());
-                    if (candidates.size() > 1) {
-                        throw new IllegalStateException("Pipeline reference '" + logicalId
-                            + "' is ambiguous; use one of: " + String.join(", ", candidates));
-                    }
-                    String qualified = aliases.get(logicalId);
-                    if (qualified != null) {
-                        map.put("pipeline", qualified);
+                    String localQualified = localAliases.get(logicalId);
+                    if (localQualified != null) {
+                        step.put("pipeline", localQualified);
+                    } else {
+                        List<String> candidates = importedByShortName.getOrDefault(logicalId, List.of());
+                        if (candidates.size() > 1) {
+                            throw new IllegalStateException("Pipeline reference '" + logicalId
+                                + "' is ambiguous; use one of: " + String.join(", ", candidates));
+                        }
+                        String qualified = unambiguousAliases.get(logicalId);
+                        if (qualified != null) {
+                            step.put("pipeline", qualified);
+                        }
                     }
                 }
             }
-            map.values().forEach(value -> rewritePipelineReferences(value, localDefinitions, importedByShortName, aliases));
-        } else if (node instanceof List<?> list) {
-            list.forEach(value -> rewritePipelineReferences(value, localDefinitions, importedByShortName, aliases));
+            rewriteNestedStepContainers(step, localDefinitions, importedByShortName, localAliases, unambiguousAliases);
+        }
+    }
+
+    private static void rewriteNestedStepContainers(Map<Object, Object> step, Set<String> localDefinitions,
+                                                     Map<String, List<String>> importedByShortName,
+                                                     Map<String, String> localAliases,
+                                                     Map<String, String> unambiguousAliases) {
+        for (String containerKey : List.of("steps", "then", "else", "default")) {
+            rewriteStepListReferences(step.get(containerKey), localDefinitions, importedByShortName, localAliases, unambiguousAliases);
+        }
+        for (String mapContainerKey : List.of("branches", "arms", "cases", "parallel")) {
+            Object container = step.get(mapContainerKey);
+            if (container instanceof Map<?, ?> branchMap) {
+                for (Object branchValue : branchMap.values()) {
+                    if (branchValue instanceof Map<?, ?> branchDef) {
+                        rewriteDefinitionReferences(branchDef, localDefinitions, importedByShortName, localAliases, unambiguousAliases);
+                    } else if (branchValue instanceof List<?>) {
+                        rewriteStepListReferences(branchValue, localDefinitions, importedByShortName, localAliases, unambiguousAliases);
+                    }
+                }
+            } else if (container instanceof List<?> branchList) {
+                for (Object branchValue : branchList) {
+                    if (branchValue instanceof Map<?, ?> branchDef) {
+                        rewriteDefinitionReferences(branchDef, localDefinitions, importedByShortName, localAliases, unambiguousAliases);
+                    }
+                }
+            }
         }
     }
 

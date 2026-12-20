@@ -233,12 +233,14 @@ public abstract class AbstractFunctionHandlerRenderer implements PipelineRendere
                 .addMember("value", "$T.$L", ROLE_ENUM, "REST_SERVER")
                 .build());
 
-        // GCP HttpFunction is not a generic interface - add it raw without parameterization
+        // GCP HttpFunction is not a generic interface - add it raw without parameterization.
+        // Azure Functions does not use a marker interface (returns null).
         ClassName handlerInterface = getHandlerInterfaceClassName();
-        boolean isGcp = handlerInterface != null && "HttpFunction".equals(handlerInterface.simpleName());
+        boolean hasHandlerInterface = handlerInterface != null && !ClassName.OBJECT.equals(handlerInterface);
+        boolean isGcp = hasHandlerInterface && "HttpFunction".equals(handlerInterface.simpleName());
         if (isGcp) {
             handler.addSuperinterface(handlerInterface);
-        } else if (handlerInterface != null) {
+        } else if (hasHandlerInterface) {
             handler.addSuperinterface(ParameterizedTypeName.get(handlerInterface, inputEventType, handlerOutputType));
         }
 
@@ -292,9 +294,14 @@ public abstract class AbstractFunctionHandlerRenderer implements PipelineRendere
             boolean streamingOutput) {
 
         ClassName contextClass = getContextClassName();
+        ClassName handlerInterface = getHandlerInterfaceClassName();
+        boolean hasHandlerInterface = handlerInterface != null && !ClassName.OBJECT.equals(handlerInterface);
 
-        MethodSpec.Builder methodBuilder = MethodSpec.methodBuilder("handleRequest")
-            .addAnnotation(Override.class)
+        MethodSpec.Builder methodBuilder = MethodSpec.methodBuilder("handleRequest");
+        if (hasHandlerInterface) {
+            methodBuilder.addAnnotation(Override.class);
+        }
+        methodBuilder
             .addModifiers(Modifier.PUBLIC)
             .returns(handlerOutputType)
             .addParameter(inputEventType, "input")
@@ -401,8 +408,8 @@ public abstract class AbstractFunctionHandlerRenderer implements PipelineRendere
                 "X-Cloud-Trace-Context", ClassName.get("java.util", "UUID"),
                 baseName + ".input", INVOKE_STEP,
                 ClassName.get("java.util", "Map"),
-                "X-Cloud-Trace-Context", ClassName.get("java.util", "UUID"),
-                "X-Cloud-Trace-Context", ClassName.get("java.util", "UUID"),
+                FUNCTION_TRANSPORT_CONTEXT, "X-Cloud-Trace-Context", ClassName.get("java.util", "UUID"),
+                FUNCTION_TRANSPORT_CONTEXT, "X-Cloud-Trace-Context", ClassName.get("java.util", "UUID"),
                 FUNCTION_TRANSPORT_CONTEXT, ClassName.get(System.class), "tpf.transport.retry-attempt", "0",
                 FUNCTION_TRANSPORT_CONTEXT, ClassName.get(Long.class), ClassName.get(System.class))
             .addStatement("$T<$T, $T> source = new $T<>($S, $S)",

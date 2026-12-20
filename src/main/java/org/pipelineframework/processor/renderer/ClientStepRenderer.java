@@ -453,12 +453,8 @@ public record ClientStepRenderer(GenerationTarget target) implements PipelineRen
      */
     private String getClientStepClassName(PipelineStepModel model) {
         String serviceClassName = model.generatedName();
-
-        // Determine client step class name based on the target
-        String clientStepClassName;
-        // For client steps: ${PluginName}GrpcClientStep
-        clientStepClassName = serviceClassName.replace("Service", "") + GeneratedTypeNames.GRPC_CLIENT_STEP_SUFFIX;
-        return clientStepClassName;
+        return org.pipelineframework.processor.util.ClientStepClassNames.stripTrailingService(serviceClassName)
+            + GeneratedTypeNames.GRPC_CLIENT_STEP_SUFFIX;
     }
 
     /**

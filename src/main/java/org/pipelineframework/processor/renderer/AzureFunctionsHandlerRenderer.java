@@ -68,9 +68,9 @@ public class AzureFunctionsHandlerRenderer extends AbstractFunctionHandlerRender
      */
     @Override
     protected ClassName getHandlerInterfaceClassName() {
-        // Azure Functions doesn't use a marker interface like Lambda
-        // Instead, it uses @FunctionName annotation
-        return ClassName.OBJECT;
+        // Azure Functions doesn't use a marker interface like Lambda;
+        // returning null omits superinterface and @Override on the generated handler method.
+        return null;
     }
 
     /**

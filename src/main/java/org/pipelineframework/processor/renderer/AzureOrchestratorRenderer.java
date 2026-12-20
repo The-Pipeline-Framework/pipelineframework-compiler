@@ -88,6 +88,24 @@ public class AzureOrchestratorRenderer extends AbstractOrchestratorFunctionHandl
     @Override
     protected String getExecutionIdExpression() { return "context != null ? context.getInvocationId() : null"; }
 
+    @Override
+    protected com.squareup.javapoet.CodeBlock buildTransportContextStatement() {
+        return com.squareup.javapoet.CodeBlock.of("$T transportContext = $T.of("
+            + "context != null ? context.getInvocationId() : $S, "
+            + "context != null ? context.getFunctionName() : $S, "
+            + "$S, $T.of("
+            + "$T.ATTR_CORRELATION_ID, context != null ? context.getInvocationId() : $S, "
+            + "$T.ATTR_EXECUTION_ID, (context != null && context.getInvocationId() != null && !context.getInvocationId().isBlank()) ? context.getInvocationId() : $T.randomUUID().toString(), "
+            + "$T.ATTR_RETRY_ATTEMPT, $T.getProperty($S, $S), "
+            + "$T.ATTR_DISPATCH_TS_EPOCH_MS, $T.toString($T.currentTimeMillis())))",
+            FUNCTION_TRANSPORT_CONTEXT, FUNCTION_TRANSPORT_CONTEXT,
+            UNKNOWN_REQUEST, UNKNOWN_REQUEST, INVOKE_STEP, ClassName.get("java.util", "Map"),
+            FUNCTION_TRANSPORT_CONTEXT, UNKNOWN_REQUEST,
+            FUNCTION_TRANSPORT_CONTEXT, ClassName.get("java.util", "UUID"),
+            FUNCTION_TRANSPORT_CONTEXT, ClassName.get(System.class), "tpf.transport.retry-attempt", "0",
+            FUNCTION_TRANSPORT_CONTEXT, ClassName.get(Long.class), ClassName.get(System.class));
+    }
+
     /**
      * Generates Azure-specific orchestrator handler classes and request DTOs and writes them to disk.
      *
