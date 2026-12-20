@@ -174,16 +174,26 @@ public final class PipelineJavaDomainGenerator {
         Path cleanupRoot = dedicatedDomainDir
             ? outputDirectory
             : outputDirectory.resolve(domainPackage.replace('.', '/'));
-        if (!Files.isDirectory(cleanupRoot)) {
+        if (!Files.exists(cleanupRoot, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+            || Files.isSymbolicLink(cleanupRoot)
+            || !Files.isDirectory(cleanupRoot)) {
             return;
         }
-        try (Stream<Path> paths = Files.walk(cleanupRoot)) {
-            List<Path> staleSources = paths
-                .filter(Files::isRegularFile)
-                .filter(path -> path.getFileName().toString().endsWith(".java"))
-                .toList();
-            for (Path staleSource : staleSources) {
-                Files.delete(staleSource);
+        try {
+            Path realRoot = outputDirectory.toRealPath();
+            Path realCleanupRoot = cleanupRoot.toRealPath();
+            if (!realCleanupRoot.startsWith(realRoot)) {
+                throw new IllegalStateException("Refusing to clean domain directory outside output root: " + cleanupRoot);
+            }
+            try (Stream<Path> paths = Files.walk(realCleanupRoot)) {
+                List<Path> staleSources = paths
+                    .filter(path -> !Files.isSymbolicLink(path))
+                    .filter(Files::isRegularFile)
+                    .filter(path -> path.getFileName().toString().endsWith(".java"))
+                    .toList();
+                for (Path staleSource : staleSources) {
+                    Files.delete(staleSource);
+                }
             }
         } catch (IOException e) {
             throw new IllegalStateException("Unable to remove stale generated Java domain sources from " + outputDirectory, e);

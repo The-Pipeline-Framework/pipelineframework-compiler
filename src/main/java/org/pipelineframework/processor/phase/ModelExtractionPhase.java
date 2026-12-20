@@ -2092,22 +2092,21 @@ public class ModelExtractionPhase implements PipelineCompilationPhase {
             return stepModels;
         }
         Map<String, Set<String>> backingIdentitiesByGeneratedClass = new LinkedHashMap<>();
+        Map<String, String> canonicalIdentityByGeneratedClass = new LinkedHashMap<>();
         for (PipelineStepModel model : stepModels) {
             if (model.sideEffect()) {
                 continue;
             }
             String classKey = model.servicePackage() + "::" + model.generatedName();
-            String backingIdentity = model.serviceClassName()
-                + "|" + model.delegateService()
-                + "|" + model.inboundDomainType()
-                + "|" + model.outboundDomainType()
-                + "|" + model.connectorOperationSelection()
-                + "|" + model.dynamicOperationSelection()
-                + "|" + model.inlineExpression()
-                + "|" + model.parallelContract();
+            String backingIdentity = stepBackingIdentity(model);
             backingIdentitiesByGeneratedClass
                 .computeIfAbsent(classKey, ignored -> new java.util.LinkedHashSet<>())
                 .add(backingIdentity);
+            if (ROOT.equals(model.definition())) {
+                canonicalIdentityByGeneratedClass.put(classKey, backingIdentity);
+            } else {
+                canonicalIdentityByGeneratedClass.putIfAbsent(classKey, backingIdentity);
+            }
         }
         List<PipelineStepModel> result = new ArrayList<>(stepModels.size());
         for (PipelineStepModel model : stepModels) {
@@ -2117,7 +2116,9 @@ public class ModelExtractionPhase implements PipelineCompilationPhase {
             }
             String classKey = model.servicePackage() + "::" + model.generatedName();
             Set<String> identities = backingIdentitiesByGeneratedClass.get(classKey);
-            if (identities != null && identities.size() > 1) {
+            String backingIdentity = stepBackingIdentity(model);
+            if (identities != null && identities.size() > 1
+                && !backingIdentity.equals(canonicalIdentityByGeneratedClass.get(classKey))) {
                 String generated = model.generatedName();
                 String base = generated.endsWith("Service")
                     ? generated.substring(0, generated.length() - "Service".length())
@@ -2131,6 +2132,25 @@ public class ModelExtractionPhase implements PipelineCompilationPhase {
             }
         }
         return result;
+    }
+
+    private static String stepBackingIdentity(PipelineStepModel model) {
+        String connectorIdentity = model.connectorOperationSelection() == null
+            ? "null"
+            : model.connectorOperationSelection()
+                .map(sel -> sel.binding()
+                    + "/" + sel.operation()
+                    + "@" + sel.providerMajorVersion()
+                    + ":" + sel.operationConfiguration()
+                    + ":" + sel.query()
+                    + ":" + sel.command())
+                .orElse("none");
+        return model.serviceClassName()
+            + "|" + model.delegateService()
+            + "|" + model.inboundDomainType()
+            + "|" + model.outboundDomainType()
+            + "|" + connectorIdentity
+            + "|" + model.inlineExpression();
     }
 
     static List<PipelineStepModel> deduplicateByDefinitionServiceAndRole(List<PipelineStepModel> stepModels) {

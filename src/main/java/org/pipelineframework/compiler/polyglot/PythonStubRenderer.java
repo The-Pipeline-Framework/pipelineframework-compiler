@@ -542,6 +542,7 @@ final class PythonStubRenderer {
                     sb.append("                    self.close_connection = True\n");
                     sb.append("                    self._send_json(408, {'status': 'ERROR', 'disposition': 'TRANSIENT', 'code': 'REQUEST_TIMEOUT', 'message': 'Request read timed out'})\n");
                     sb.append("                except Exception as err:\n");
+                    sb.append("                    self.close_connection = True\n");
                     sb.append("                    self._send_json(200, {'status': 'ERROR', **_classify_failure(err)})\n");
                     sb.append("                return\n");
                 }
@@ -602,16 +603,13 @@ final class PythonStubRenderer {
                     sb.append("                        raise t.TpfTransientError('TRUNCATED_STREAM', 'Missing complete sentinel')\n");
                     sb.append("                def drain_until_complete() -> None:\n");
                     sb.append("                    nonlocal saw_complete\n");
-                    sb.append("                    if saw_complete:\n");
-                    sb.append("                        return\n");
                     sb.append("                    for raw_line in line_iter:\n");
                     sb.append("                        if not raw_line.strip():\n");
                     sb.append("                            continue\n");
                     sb.append("                        frame = _loads_exact(raw_line)\n");
                     sb.append("                        if frame.get('event') == 'complete':\n");
                     sb.append("                            saw_complete = True\n");
-                    sb.append("                            break\n");
-                    sb.append("                        if frame.get('event') == 'error':\n");
+                    sb.append("                        elif frame.get('event') == 'error' and not saw_complete:\n");
                     sb.append("                            raise t.TpfTransientError('UPSTREAM_ERROR', str(frame.get('message') or 'Upstream stream failed'))\n");
                     sb.append("                    if not saw_complete:\n");
                     sb.append("                        raise t.TpfTransientError('TRUNCATED_STREAM', 'Missing complete sentinel')\n");
@@ -625,6 +623,7 @@ final class PythonStubRenderer {
                     sb.append("                    self.close_connection = True\n");
                     sb.append("                    self._send_json(408, {'status': 'ERROR', 'disposition': 'TRANSIENT', 'code': 'REQUEST_TIMEOUT', 'message': 'Request read timed out'})\n");
                     sb.append("                except Exception as err:\n");
+                    sb.append("                    self.close_connection = True\n");
                     sb.append("                    self._send_json(200, {'status': 'ERROR', **_classify_failure(err)})\n");
                     sb.append("                return\n");
                 }
@@ -663,16 +662,13 @@ final class PythonStubRenderer {
                     sb.append("                        raise t.TpfTransientError('TRUNCATED_STREAM', 'Missing complete sentinel')\n");
                     sb.append("                def drain_until_complete() -> None:\n");
                     sb.append("                    nonlocal saw_complete\n");
-                    sb.append("                    if saw_complete:\n");
-                    sb.append("                        return\n");
                     sb.append("                    for raw_line in line_iter:\n");
                     sb.append("                        if not raw_line.strip():\n");
                     sb.append("                            continue\n");
                     sb.append("                        frame = _loads_exact(raw_line)\n");
                     sb.append("                        if frame.get('event') == 'complete':\n");
                     sb.append("                            saw_complete = True\n");
-                    sb.append("                            break\n");
-                    sb.append("                        if frame.get('event') == 'error':\n");
+                    sb.append("                        elif frame.get('event') == 'error' and not saw_complete:\n");
                     sb.append("                            raise t.TpfTransientError('UPSTREAM_ERROR', str(frame.get('message') or 'Upstream stream failed'))\n");
                     sb.append("                    if not saw_complete:\n");
                     sb.append("                        raise t.TpfTransientError('TRUNCATED_STREAM', 'Missing complete sentinel')\n");

@@ -62,17 +62,12 @@ public class QueryClientStepRenderer {
                 .or(() -> resolveNativeCacheRequirements(model, ctx));
         Optional<QueryPersistenceRepresentation> persistenceRepresentation =
             resolveQueryPersistenceRepresentation(model, ctx, configHints);
-        PipelineTransport transportMode = configHints.transportMode();
         CanonicalTransportBindingPair normalizedTransport = CanonicalTransportBindingResolver.resolveAndEnsure(
-            ctx, model, transportMode);
-        TypeName inputType = normalizedTransport.input().<TypeName>map(binding -> transportMode == PipelineTransport.REST
-                ? binding.javaType() : binding.transportType(transportMode))
-            .orElseGet(() -> clientStepType(model.inboundDomainType(), transportMode, configHints.basePackage()));
-        TypeName outputType = normalizedTransport.output().<TypeName>map(binding -> transportMode == PipelineTransport.REST
-                ? binding.javaType() : binding.transportType(transportMode))
-            .orElseGet(() -> clientStepType(model.outboundDomainType(), transportMode, configHints.basePackage()));
-        boolean mapNormalizedInput = normalizedTransport.input().isPresent() && transportMode != PipelineTransport.REST;
-        boolean mapNormalizedOutput = normalizedTransport.output().isPresent() && transportMode != PipelineTransport.REST;
+            ctx, model, configHints.transportMode());
+        TypeName inputType = normalizedTransport.input().<TypeName>map(binding -> binding.transportType(configHints.transportMode()))
+            .orElseGet(() -> clientStepType(model.inboundDomainType(), configHints.transportMode(), configHints.basePackage()));
+        TypeName outputType = normalizedTransport.output().<TypeName>map(binding -> binding.transportType(configHints.transportMode()))
+            .orElseGet(() -> clientStepType(model.outboundDomainType(), configHints.transportMode(), configHints.basePackage()));
         String descriptorInputType = normalizedTransport.input().isPresent()
             ? model.inboundDomainType().toString() : inputType.toString();
         String descriptorOutputType = normalizedTransport.output().isPresent()
@@ -104,18 +99,18 @@ public class QueryClientStepRenderer {
             .addModifiers(Modifier.PUBLIC)
             .returns(ParameterizedTypeName.get((streaming ? RuntimeSymbols.MULTI : RuntimeSymbols.UNI), outputType))
             .addParameter(inputType, "input");
-        if (mapNormalizedInput || mapNormalizedOutput) {
-            String fromMethod = "fromGrpc";
-            String toMethod = "toGrpc";
-            if (mapNormalizedInput) {
+        if (normalizedTransport.any()) {
+            String fromMethod = configHints.transportMode() == PipelineTransport.REST ? "fromExternal" : "fromGrpc";
+            String toMethod = configHints.transportMode() == PipelineTransport.REST ? "toExternal" : "toGrpc";
+            if (normalizedTransport.input().isPresent()) {
                 apply.addStatement("$T queryInput = inputMapper.$L(input)", model.inboundDomainType(), fromMethod);
             }
-            String queryInput = mapNormalizedInput ? "queryInput" : "input";
-            TypeName queryOutput = mapNormalizedOutput ? model.outboundDomainType() : outputType;
+            String queryInput = normalizedTransport.input().isPresent() ? "queryInput" : "input";
+            TypeName queryOutput = normalizedTransport.output().isPresent() ? model.outboundDomainType() : outputType;
             String invocation = streaming
                 ? "support.queryOneToMany($L, " + queryInput + ", $T.class)"
                 : "support.queryOneToOne($L, " + queryInput + ", $T.class)";
-            if (mapNormalizedOutput) {
+            if (normalizedTransport.output().isPresent()) {
                 invocation += ".map(outputMapper::$L)";
                 apply.addStatement("return " + invocation,
                     descriptor, queryOutput, toMethod);
@@ -161,16 +156,12 @@ public class QueryClientStepRenderer {
             type.addField(descriptorFactory);
         }
 
-        if (mapNormalizedInput) {
-            normalizedTransport.input().ifPresent(binding -> type.addField(
-                FieldSpec.builder(binding.mapperType(transportMode), "inputMapper", Modifier.PRIVATE, Modifier.FINAL)
-                    .initializer("new $T()", binding.mapperType(transportMode)).build()));
-        }
-        if (mapNormalizedOutput) {
-            normalizedTransport.output().ifPresent(binding -> type.addField(
-                FieldSpec.builder(binding.mapperType(transportMode), "outputMapper", Modifier.PRIVATE, Modifier.FINAL)
-                    .initializer("new $T()", binding.mapperType(transportMode)).build()));
-        }
+        normalizedTransport.input().ifPresent(binding -> type.addField(
+            FieldSpec.builder(binding.mapperType(configHints.transportMode()), "inputMapper", Modifier.PRIVATE, Modifier.FINAL)
+                .initializer("new $T()", binding.mapperType(configHints.transportMode())).build()));
+        normalizedTransport.output().ifPresent(binding -> type.addField(
+            FieldSpec.builder(binding.mapperType(configHints.transportMode()), "outputMapper", Modifier.PRIVATE, Modifier.FINAL)
+                .initializer("new $T()", binding.mapperType(configHints.transportMode())).build()));
 
         if (!streaming) {
             type.addSuperinterface(ClassName.get("org.pipelineframework.cache", "CacheKeyTarget"))

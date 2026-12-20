@@ -73,11 +73,13 @@ public class OrchestratorCliRenderer implements PipelineRenderer<OrchestratorBin
         ClassName objectIngestRunner = ClassName.get("org.pipelineframework.objectingest", "ObjectIngestRunner");
         ClassName objectIngestTelemetry = ClassName.get("org.pipelineframework.objectingest", "ObjectIngestTelemetry");
 
-        CanonicalTransportBindingPair normalizedTransport = binding.model() != null
+        CanonicalTransportBindingPair normalizedTransport = v3 && binding.model() != null
             ? CanonicalTransportBindingResolver.resolveAndEnsure(ctx, binding.model(), transportMode)
             : CanonicalTransportBindingPair.empty();
         ClassName inputDtoType = normalizedTransport.input().map(CanonicalTransportTypeBinding::restDtoType)
-            .orElseGet(() -> ClassName.get(binding.basePackage() + ".common.dto", binding.inputTypeName() + "Dto"));
+            .orElseGet(() -> ClassName.get(
+                v3 ? binding.basePackage() + ".dto" : binding.basePackage() + ".common.dto",
+                binding.inputTypeName() + "Dto"));
         TypeName inputType;
         if (restMode) {
             inputType = inputDtoType;

@@ -112,7 +112,7 @@ class OrchestratorBindingBuilder {
         String cliVersion = orchestratorAnnotation == null ? null : NamingPolicy.emptyToNull(orchestratorAnnotation.version());
         boolean generateCli = orchestratorAnnotation != null
             && orchestratorAnnotation.generateCli()
-            && cliName != null;
+            && (cliName != null || hasExplicitGenerateCliTrue(orchestratorElements));
 
         String transport = (resolvedTransport == null || resolvedTransport.isBlank())
             ? config.transport()
@@ -176,6 +176,27 @@ class OrchestratorBindingBuilder {
      * @param orchestratorElements the set of orchestrator elements
      * @return the orchestrator annotation or null
      */
+    static boolean hasExplicitGenerateCliTrue(Set<? extends Element> orchestratorElements) {
+        if (orchestratorElements == null || orchestratorElements.isEmpty()) {
+            return false;
+        }
+        String annotationName = PipelineOrchestrator.class.getName();
+        for (Element element : orchestratorElements) {
+            for (javax.lang.model.element.AnnotationMirror mirror : element.getAnnotationMirrors()) {
+                if (mirror.getAnnotationType().asElement() instanceof javax.lang.model.element.TypeElement typeEl
+                    && annotationName.equals(typeEl.getQualifiedName().toString())) {
+                    for (var entry : mirror.getElementValues().entrySet()) {
+                        if ("generateCli".equals(entry.getKey().getSimpleName().toString())
+                            && Boolean.TRUE.equals(entry.getValue().getValue())) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
     static PipelineOrchestrator resolveOrchestratorAnnotation(Set<? extends Element> orchestratorElements) {
         if (orchestratorElements == null || orchestratorElements.isEmpty()) {
             return null;
