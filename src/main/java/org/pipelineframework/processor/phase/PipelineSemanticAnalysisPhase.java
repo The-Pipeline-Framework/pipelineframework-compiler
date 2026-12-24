@@ -377,7 +377,13 @@ public class PipelineSemanticAnalysisPhase implements PipelineCompilationPhase {
                                       String label,
                                       String normalizedPolicy) {
         var elementUtils = ctx.getProcessingEnv().getElementUtils();
-        var typeElement = elementUtils.getTypeElement(trimmedClass);
+        String resolvedClass = switch (trimmedClass) {
+            case "MongoPersistenceProvider" -> PersistenceBackendSelector.MONGO_PROVIDER_FQCN;
+            case "ReactiveSqlPersistenceProvider" -> PersistenceBackendSelector.REACTIVE_SQL_PROVIDER_FQCN;
+            case "JdbcSqlPersistenceProvider" -> PersistenceBackendSelector.JDBC_SQL_PROVIDER_FQCN;
+            default -> trimmedClass;
+        };
+        var typeElement = elementUtils.getTypeElement(resolvedClass);
         if (typeElement == null) {
             ctx.getCompilerDiagnostics().error(
                 label + " class '" + trimmedClass + "' not found for processing option");

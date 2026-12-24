@@ -201,7 +201,19 @@ final class SnapshotDocumentAdapterGenerator {
                         "Document snapshot primary key '" + pk.propertyName() + "' on '"
                             + targetClassName.simpleName() + "' must not be null")
                     .endControlFlow();
-                emitPutField(bindId, "sink", "_id", idVar, pk.shape(), codecFields, varCounter);
+                if (pk.shape() instanceof CustomCodecShape codecShape) {
+                    String codecField = codecFields.get(codecShape.codecClassName());
+                    String encVar = "pkEnc_" + (++varCounter[0]);
+                    bindId.addStatement("var $L = $L.encode($L)", encVar, codecField, idVar);
+                    bindId.beginControlFlow("if ($L == null || $L.isEmpty())", encVar, encVar)
+                        .addStatement("throw new $T($S)", IllegalStateException.class,
+                            "Document snapshot primary key codec for '" + pk.propertyName() + "' on '"
+                                + targetClassName.simpleName() + "' returned empty")
+                        .endControlFlow();
+                    bindId.addStatement("$L.putValue($S, $L.get())", "sink", "_id", encVar);
+                } else {
+                    emitPutField(bindId, "sink", "_id", idVar, pk.shape(), codecFields, varCounter);
+                }
             } else {
                 emitPutField(bindId, "sink", "_id", expr, pk.shape(), codecFields, varCounter);
             }
@@ -217,7 +229,19 @@ final class SnapshotDocumentAdapterGenerator {
                             "Composite document snapshot primary key component '" + pk.propertyName() + "' on '"
                                 + targetClassName.simpleName() + "' must not be null")
                         .endControlFlow();
-                    emitPutField(bindId, "idSink", pk.fieldName(), idVar, pk.shape(), codecFields, varCounter);
+                    if (pk.shape() instanceof CustomCodecShape codecShape) {
+                        String codecField = codecFields.get(codecShape.codecClassName());
+                        String encVar = "pkEnc_" + (++varCounter[0]);
+                        bindId.addStatement("var $L = $L.encode($L)", encVar, codecField, idVar);
+                        bindId.beginControlFlow("if ($L == null || $L.isEmpty())", encVar, encVar)
+                            .addStatement("throw new $T($S)", IllegalStateException.class,
+                                "Composite document snapshot primary key codec for '" + pk.propertyName() + "' on '"
+                                    + targetClassName.simpleName() + "' returned empty")
+                            .endControlFlow();
+                        bindId.addStatement("$L.putValue($S, $L.get())", "idSink", pk.fieldName(), encVar);
+                    } else {
+                        emitPutField(bindId, "idSink", pk.fieldName(), idVar, pk.shape(), codecFields, varCounter);
+                    }
                 } else {
                     emitPutField(bindId, "idSink", pk.fieldName(), expr, pk.shape(), codecFields, varCounter);
                 }

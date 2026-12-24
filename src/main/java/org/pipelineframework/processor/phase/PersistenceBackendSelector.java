@@ -109,7 +109,13 @@ final class PersistenceBackendSelector {
             boolean hasSql = elements.getTypeElement(REACTIVE_SQL_PROVIDER_FQCN) != null
                 || elements.getTypeElement(JDBC_SQL_PROVIDER_FQCN) != null;
             if (hasMongo && hasSql) {
-                return Selection.ALL;
+                if (reportDiagnostics && ctx.getCompilerDiagnostics() != null) {
+                    ctx.getCompilerDiagnostics().error(
+                        "Both SQL and MongoDB persistence providers are present on the compile classpath. "
+                            + "Set -A" + BACKEND_OPTION + "=sql|mongodb|all|none or -A"
+                            + PROVIDER_CLASS_OPTION + "=<fqcn> explicitly.");
+                }
+                return Selection.NONE;
             }
             if (hasMongo) {
                 return Selection.DOCUMENT;

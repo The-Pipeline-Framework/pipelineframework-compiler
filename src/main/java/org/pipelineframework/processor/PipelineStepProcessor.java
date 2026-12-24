@@ -52,6 +52,8 @@ import org.pipelineframework.processor.util.RoleMetadataGenerator;
     "pipeline.rest.naming.strategy", // Optional: REST naming strategy (LEGACY|RESOURCEFUL)
     "pipeline.mapper.fallback.enabled", // Optional: enables delegated mapper fallback engine
     "pipeline.parallelism", // Optional: parallelism mode (PARALLEL|SEQUENTIAL|AUTO)
+    "persistence.backend", // Optional: snapshot persistence backend (sql|mongodb|document|all|none)
+    "persistence.provider.class", // Optional: persistence provider class hint
     "tpf.census.enabled",
     "tpf.census.mode",
     "tpf.census.preview",
