@@ -73,7 +73,13 @@ public class PipelineSemanticAnalysisPhase implements PipelineCompilationPhase {
 
         validateParallelismHints(ctx);
         validateProviderHints(ctx);
-        new SnapshotSqlValidator().validate(ctx);
+        PersistenceBackendSelector.Selection persistenceBackend = PersistenceBackendSelector.resolve(ctx, true);
+        if (persistenceBackend.sqlEnabled()) {
+            new SnapshotSqlValidator().validate(ctx);
+        }
+        if (persistenceBackend.documentEnabled()) {
+            new SnapshotDocumentValidator().validate(ctx);
+        }
         validateFunctionPlatformConstraints(ctx);
         validateYamlDrivenSteps(ctx);
         validatePaging(ctx);

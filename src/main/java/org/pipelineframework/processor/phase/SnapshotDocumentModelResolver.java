@@ -1,0 +1,775 @@
+/*
+ * Copyright (c) 2023-2026 Mariano Barcia
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.pipelineframework.processor.phase;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.regex.Pattern;
+import javax.lang.model.element.AnnotationMirror;
+import javax.lang.model.element.AnnotationValue;
+import javax.lang.model.element.Element;
+import javax.lang.model.element.ElementKind;
+import javax.lang.model.element.ExecutableElement;
+import javax.lang.model.element.Modifier;
+import javax.lang.model.element.RecordComponentElement;
+import javax.lang.model.element.TypeElement;
+import javax.lang.model.element.VariableElement;
+import javax.lang.model.type.ArrayType;
+import javax.lang.model.type.DeclaredType;
+import javax.lang.model.type.TypeKind;
+import javax.lang.model.type.TypeMirror;
+
+/**
+ * Resolves and validates the compile-time document snapshot model for a persisted TPF record or
+ * immutable value class (ADR-0104), with native support for nested records, collections, string-keyed
+ * maps, {@link Optional}, {@code PayloadReference}, sealed unions, and custom {@code DocumentCodec}.
+ */
+final class SnapshotDocumentModelResolver {
+
+    static final String SNAPSHOT_COLLECTION_ANNOTATION =
+        "org.pipelineframework.persistence.annotation.SnapshotCollection";
+    static final String SNAPSHOT_FIELD_ANNOTATION =
+        "org.pipelineframework.persistence.annotation.SnapshotField";
+    static final String SNAPSHOT_TABLE_ANNOTATION =
+        "org.pipelineframework.persistence.annotation.SnapshotTable";
+    static final String SNAPSHOT_COLUMN_ANNOTATION =
+        "org.pipelineframework.persistence.annotation.SnapshotColumn";
+    static final String SNAPSHOT_ID_ANNOTATION =
+        "org.pipelineframework.persistence.annotation.SnapshotId";
+    private static final String DOCUMENT_CODEC_INTERFACE =
+        "org.pipelineframework.persistence.document.DocumentCodec";
+    private static final String PAYLOAD_REFERENCE_FQCN =
+        "org.pipelineframework.repository.PayloadReference";
+
+    private static final Pattern VALID_COLLECTION_NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_.-]*");
+    private static final Pattern VALID_FIELD_NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_-]*");
+
+    enum ScalarKind {
+        STRING,
+        BOOLEAN,
+        INT,
+        LONG,
+        DOUBLE,
+        DECIMAL,
+        INSTANT,
+        LOCAL_DATE,
+        LOCAL_DATE_TIME,
+        OFFSET_DATE_TIME,
+        UUID,
+        BYTES,
+        CURRENCY,
+        PATH,
+        ENUM,
+        PAYLOAD_REFERENCE
+    }
+
+    sealed interface ValueShape permits ScalarShape, CustomCodecShape, OptionalShape,
+        CollectionShape, MapShape, NestedObjectShape, SealedUnionShape {
+    }
+
+    record ScalarShape(ScalarKind kind, boolean primitive, boolean widenToInt, boolean widenToDouble)
+        implements ValueShape {
+        boolean isSupportedIdScalar() {
+            return kind != ScalarKind.BYTES && kind != ScalarKind.PAYLOAD_REFERENCE;
+        }
+    }
+
+    record CustomCodecShape(String codecClassName) implements ValueShape {
+    }
+
+    record OptionalShape(ValueShape elementShape) implements ValueShape {
+    }
+
+    record CollectionShape(ValueShape elementShape) implements ValueShape {
+    }
+
+    record MapShape(ValueShape valueShape) implements ValueShape {
+    }
+
+    record NestedObjectShape(TypeElement typeElement, List<ResolvedField> fields) implements ValueShape {
+    }
+
+    record UnionVariant(TypeElement typeElement, String discriminator, List<ResolvedField> fields) {
+    }
+
+    record SealedUnionShape(TypeElement interfaceElement, List<UnionVariant> variants) implements ValueShape {
+    }
+
+    record ResolvedField(
+        String propertyName,
+        String accessorExpression,
+        String fieldName,
+        boolean idField,
+        boolean nullable,
+        boolean primitive,
+        TypeMirror rawType,
+        ValueShape shape
+    ) {
+    }
+
+    record ResolvedDocument(
+        TypeElement targetType,
+        String collectionName,
+        List<ResolvedField> idFields,
+        List<ResolvedField> allFields
+    ) {
+        boolean compositeId() {
+            return idFields.size() > 1;
+        }
+    }
+
+    record ResolutionResult(Optional<ResolvedDocument> document, List<String> errors) {
+        boolean isValid() {
+            return document.isPresent() && errors.isEmpty();
+        }
+    }
+
+    ResolutionResult resolve(TypeElement targetType) {
+        if (targetType == null || targetType.getKind() == null) {
+            return new ResolutionResult(Optional.empty(), List.of());
+        }
+        ElementKind kind = targetType.getKind();
+        if (kind != ElementKind.RECORD && kind != ElementKind.CLASS) {
+            return new ResolutionResult(
+                Optional.empty(),
+                List.of("Persisted document snapshot type '" + targetType.getQualifiedName()
+                    + "' must be a Java record or concrete class (found " + kind + ")."));
+        }
+
+        List<String> errors = new ArrayList<>();
+        String simpleName = targetType.getSimpleName().toString();
+        String collectionName = resolveCollectionName(targetType, simpleName);
+        if (!VALID_COLLECTION_NAME.matcher(collectionName).matches() || collectionName.startsWith("system.")) {
+            errors.add("Invalid @SnapshotCollection name '" + collectionName + "' on '"
+                + targetType.getQualifiedName()
+                + "': expected [A-Za-z_][A-Za-z0-9_.-]* and must not start with 'system.'.");
+        }
+
+        List<CandidateProperty> properties = collectProperties(targetType, errors);
+        if (properties.isEmpty()) {
+            errors.add("Persisted document snapshot type '" + targetType.getQualifiedName()
+                + "' has no readable record components or getter-backed properties.");
+            return new ResolutionResult(Optional.empty(), List.copyOf(errors));
+        }
+
+        boolean hasExplicitId = properties.stream().anyMatch(CandidateProperty::explicitId);
+        Set<String> activePath = new LinkedHashSet<>();
+        activePath.add(targetType.getQualifiedName().toString());
+
+        List<ResolvedField> allFields = new ArrayList<>(properties.size());
+        List<ResolvedField> idFields = new ArrayList<>();
+        Set<String> seenFields = new HashSet<>();
+
+        for (CandidateProperty prop : properties) {
+            boolean isId = hasExplicitId
+                ? prop.explicitId()
+                : ("id".equals(prop.propertyName()) || "_id".equals(prop.propertyName()));
+            String fieldName = prop.fieldNameOverride().isBlank()
+                ? prop.propertyName()
+                : prop.fieldNameOverride().trim();
+            if (!VALID_FIELD_NAME.matcher(fieldName).matches()) {
+                errors.add("Invalid document field name '" + fieldName + "' on '"
+                    + targetType.getQualifiedName() + "." + prop.propertyName()
+                    + "': expected [A-Za-z_][A-Za-z0-9_-]* (must not start with '$' or contain '.').");
+                continue;
+            }
+            if (!isId && "_id".equals(fieldName)) {
+                errors.add("Non-ID property '" + prop.propertyName() + "' on '"
+                    + targetType.getQualifiedName() + "' cannot map to reserved field name '_id'.");
+                continue;
+            }
+            if (!seenFields.add(fieldName)) {
+                errors.add("Duplicate document field name '" + fieldName + "' on '"
+                    + targetType.getQualifiedName() + "'.");
+                continue;
+            }
+
+            Optional<ValueShape> shapeOpt = resolveValueShape(
+                prop.type(), prop.codecClassName(), prop.codecType(),
+                targetType.getQualifiedName() + "." + prop.propertyName(), activePath, errors);
+            if (shapeOpt.isEmpty()) {
+                continue;
+            }
+            ValueShape shape = shapeOpt.get();
+            if (isId && !isValidIdShape(shape)) {
+                errors.add("Unsupported primary-key type '" + prop.type() + "' on '"
+                    + targetType.getQualifiedName() + "." + prop.propertyName()
+                    + "': document _id components must be scalar values or a custom DocumentCodec.");
+                continue;
+            }
+            boolean primitive = prop.type().getKind().isPrimitive();
+            boolean nullable = !isId && !primitive;
+            ResolvedField resolved = new ResolvedField(
+                prop.propertyName(),
+                prop.accessorExpression(),
+                fieldName,
+                isId,
+                nullable,
+                primitive,
+                prop.type(),
+                shape);
+            allFields.add(resolved);
+            if (isId) {
+                idFields.add(resolved);
+            }
+        }
+
+        if (idFields.isEmpty()) {
+            errors.add("Persisted document snapshot type '" + targetType.getQualifiedName()
+                + "' must declare a primary key: add a component/property named 'id' or annotate key component(s) with @SnapshotId.");
+        }
+
+        if (!errors.isEmpty() || allFields.isEmpty()) {
+            return new ResolutionResult(Optional.empty(), List.copyOf(errors));
+        }
+
+        return new ResolutionResult(
+            Optional.of(new ResolvedDocument(targetType, collectionName, List.copyOf(idFields), List.copyOf(allFields))),
+            List.of());
+    }
+
+    private static boolean isValidIdShape(ValueShape shape) {
+        if (shape instanceof ScalarShape scalar) {
+            return scalar.isSupportedIdScalar();
+        }
+        return shape instanceof CustomCodecShape;
+    }
+
+    private Optional<ValueShape> resolveValueShape(
+        TypeMirror type,
+        Optional<String> codecClassName,
+        Optional<TypeElement> codecType,
+        String pathLabel,
+        Set<String> activePath,
+        List<String> errors
+    ) {
+        if (codecClassName.isPresent()) {
+            if (codecType.isPresent() && !implementsInterface(codecType.get(), DOCUMENT_CODEC_INTERFACE, new HashSet<>())) {
+                errors.add("Invalid @SnapshotField(codec = " + codecClassName.get() + ") on '"
+                    + pathLabel + "': codec must implement " + DOCUMENT_CODEC_INTERFACE + "<T, S>.");
+                return Optional.empty();
+            }
+            return Optional.of(new CustomCodecShape(codecClassName.get()));
+        }
+
+        if (type == null) {
+            return Optional.empty();
+        }
+
+        return switch (type.getKind()) {
+            case BOOLEAN -> Optional.of(new ScalarShape(ScalarKind.BOOLEAN, true, false, false));
+            case BYTE, SHORT -> Optional.of(new ScalarShape(ScalarKind.INT, true, true, false));
+            case INT -> Optional.of(new ScalarShape(ScalarKind.INT, true, false, false));
+            case LONG -> Optional.of(new ScalarShape(ScalarKind.LONG, true, false, false));
+            case FLOAT -> Optional.of(new ScalarShape(ScalarKind.DOUBLE, true, false, true));
+            case DOUBLE -> Optional.of(new ScalarShape(ScalarKind.DOUBLE, true, false, false));
+            case ARRAY -> {
+                ArrayType arrayType = (ArrayType) type;
+                if (arrayType.getComponentType().getKind() == TypeKind.BYTE) {
+                    yield Optional.of(new ScalarShape(ScalarKind.BYTES, false, false, false));
+                }
+                errors.add("Unsupported array type '" + type + "' on '" + pathLabel
+                    + "'. Use List<T> or byte[], or register @SnapshotField(codec = ...).");
+                yield Optional.empty();
+            }
+            case DECLARED -> resolveDeclaredShape((DeclaredType) type, pathLabel, activePath, errors);
+            default -> {
+                errors.add("Unsupported document field type '" + type + "' on '" + pathLabel
+                    + "'. Register @SnapshotField(codec = YourDocumentCodec.class).");
+                yield Optional.empty();
+            }
+        };
+    }
+
+    private Optional<ValueShape> resolveDeclaredShape(
+        DeclaredType declared,
+        String pathLabel,
+        Set<String> activePath,
+        List<String> errors
+    ) {
+        if (!(declared.asElement() instanceof TypeElement el)) {
+            errors.add("Unsupported document field type '" + declared + "' on '" + pathLabel + "'.");
+            return Optional.empty();
+        }
+        if (el.getKind() == ElementKind.ENUM) {
+            return Optional.of(new ScalarShape(ScalarKind.ENUM, false, false, false));
+        }
+
+        String fqcn = el.getQualifiedName().toString();
+        switch (fqcn) {
+            case "java.lang.String":
+                return Optional.of(new ScalarShape(ScalarKind.STRING, false, false, false));
+            case "java.lang.Boolean":
+                return Optional.of(new ScalarShape(ScalarKind.BOOLEAN, false, false, false));
+            case "java.lang.Byte":
+            case "java.lang.Short":
+                return Optional.of(new ScalarShape(ScalarKind.INT, false, true, false));
+            case "java.lang.Integer":
+                return Optional.of(new ScalarShape(ScalarKind.INT, false, false, false));
+            case "java.lang.Long":
+                return Optional.of(new ScalarShape(ScalarKind.LONG, false, false, false));
+            case "java.lang.Float":
+                return Optional.of(new ScalarShape(ScalarKind.DOUBLE, false, false, true));
+            case "java.lang.Double":
+                return Optional.of(new ScalarShape(ScalarKind.DOUBLE, false, false, false));
+            case "java.math.BigDecimal":
+                return Optional.of(new ScalarShape(ScalarKind.DECIMAL, false, false, false));
+            case "java.time.Instant":
+                return Optional.of(new ScalarShape(ScalarKind.INSTANT, false, false, false));
+            case "java.time.LocalDate":
+                return Optional.of(new ScalarShape(ScalarKind.LOCAL_DATE, false, false, false));
+            case "java.time.LocalDateTime":
+                return Optional.of(new ScalarShape(ScalarKind.LOCAL_DATE_TIME, false, false, false));
+            case "java.time.OffsetDateTime":
+                return Optional.of(new ScalarShape(ScalarKind.OFFSET_DATE_TIME, false, false, false));
+            case "java.util.UUID":
+                return Optional.of(new ScalarShape(ScalarKind.UUID, false, false, false));
+            case "java.util.Currency":
+                return Optional.of(new ScalarShape(ScalarKind.CURRENCY, false, false, false));
+            case "java.nio.file.Path":
+                return Optional.of(new ScalarShape(ScalarKind.PATH, false, false, false));
+            case PAYLOAD_REFERENCE_FQCN:
+                return Optional.of(new ScalarShape(ScalarKind.PAYLOAD_REFERENCE, false, false, false));
+            case "java.util.Optional": {
+                List<? extends TypeMirror> args = declared.getTypeArguments();
+                if (args == null || args.size() != 1) {
+                    errors.add("Raw Optional type is not supported on '" + pathLabel + "'.");
+                    return Optional.empty();
+                }
+                return resolveValueShape(args.getFirst(), Optional.empty(), Optional.empty(), pathLabel, activePath, errors)
+                    .map(OptionalShape::new);
+            }
+            case "java.util.List":
+            case "java.util.Set":
+            case "java.util.Collection":
+            case "java.util.ArrayList":
+            case "java.util.LinkedHashSet": {
+                List<? extends TypeMirror> args = declared.getTypeArguments();
+                if (args == null || args.size() != 1) {
+                    errors.add("Raw collection type '" + declared + "' is not supported on '" + pathLabel + "'.");
+                    return Optional.empty();
+                }
+                return resolveValueShape(args.getFirst(), Optional.empty(), Optional.empty(), pathLabel + "[]", activePath, errors)
+                    .map(CollectionShape::new);
+            }
+            case "java.util.Map":
+            case "java.util.LinkedHashMap":
+            case "java.util.HashMap": {
+                List<? extends TypeMirror> args = declared.getTypeArguments();
+                if (args == null || args.size() != 2) {
+                    errors.add("Raw Map type '" + declared + "' is not supported on '" + pathLabel + "'.");
+                    return Optional.empty();
+                }
+                String keyFqcn = declaredQualifiedName(args.get(0));
+                if (!"java.lang.String".equals(keyFqcn)) {
+                    errors.add("Document map field on '" + pathLabel + "' must have String keys (found '" + args.get(0) + "').");
+                    return Optional.empty();
+                }
+                return resolveValueShape(args.get(1), Optional.empty(), Optional.empty(), pathLabel + "{}", activePath, errors)
+                    .map(MapShape::new);
+            }
+            default:
+                break;
+        }
+
+        // Cycle check for nested records, value classes, and sealed unions
+        if (!activePath.add(fqcn)) {
+            errors.add("Cyclic document snapshot reference detected at '" + pathLabel + "' involving '" + fqcn + "'.");
+            return Optional.empty();
+        }
+        try {
+            if (el.getKind() == ElementKind.INTERFACE && el.getModifiers().contains(Modifier.SEALED)) {
+                return resolveSealedUnion(el, pathLabel, activePath, errors);
+            }
+            if (el.getKind() == ElementKind.RECORD
+                || (el.getKind() == ElementKind.CLASS && !el.getModifiers().contains(Modifier.ABSTRACT)
+                    && !fqcn.startsWith("java."))) {
+                List<ResolvedField> nestedFields = resolveNestedFields(el, pathLabel, activePath, errors);
+                if (nestedFields.isEmpty()) {
+                    errors.add("Nested document type '" + fqcn + "' on '" + pathLabel
+                        + "' has no readable record components or getter-backed properties.");
+                    return Optional.empty();
+                }
+                return Optional.of(new NestedObjectShape(el, nestedFields));
+            }
+        } finally {
+            activePath.remove(fqcn);
+        }
+
+        errors.add("Unsupported persisted document field type '" + declared + "' on '" + pathLabel
+            + "'. Register @SnapshotField(codec = YourDocumentCodec.class) implementing "
+            + DOCUMENT_CODEC_INTERFACE + " or use a record, collection, String-keyed Map, or sealed union.");
+        return Optional.empty();
+    }
+
+    private Optional<ValueShape> resolveSealedUnion(
+        TypeElement sealedInterface,
+        String pathLabel,
+        Set<String> activePath,
+        List<String> errors
+    ) {
+        List<? extends TypeMirror> permitted = sealedInterface.getPermittedSubclasses();
+        if (permitted == null || permitted.isEmpty()) {
+            errors.add("Sealed union '" + sealedInterface.getQualifiedName() + "' on '" + pathLabel
+                + "' has no permitted subtypes.");
+            return Optional.empty();
+        }
+        List<UnionVariant> variants = new ArrayList<>(permitted.size());
+        for (TypeMirror sub : permitted) {
+            if (sub.getKind() != TypeKind.DECLARED
+                || !(((DeclaredType) sub).asElement() instanceof TypeElement subEl)) {
+                errors.add("Sealed union variant '" + sub + "' on '" + pathLabel + "' must be a concrete record or class.");
+                return Optional.empty();
+            }
+            String subFqcn = subEl.getQualifiedName().toString();
+            if (!activePath.add(subFqcn)) {
+                errors.add("Cyclic sealed union reference involving '" + subFqcn + "' on '" + pathLabel + "'.");
+                return Optional.empty();
+            }
+            try {
+                List<ResolvedField> fields = resolveNestedFields(subEl, pathLabel + "(" + subEl.getSimpleName() + ")", activePath, errors);
+                variants.add(new UnionVariant(subEl, subEl.getSimpleName().toString(), fields));
+            } finally {
+                activePath.remove(subFqcn);
+            }
+        }
+        return Optional.of(new SealedUnionShape(sealedInterface, List.copyOf(variants)));
+    }
+
+    private List<ResolvedField> resolveNestedFields(
+        TypeElement nestedType,
+        String pathLabel,
+        Set<String> activePath,
+        List<String> errors
+    ) {
+        List<CandidateProperty> props = collectProperties(nestedType, errors);
+        List<ResolvedField> fields = new ArrayList<>(props.size());
+        Set<String> seen = new HashSet<>();
+        for (CandidateProperty prop : props) {
+            String fieldName = prop.fieldNameOverride().isBlank()
+                ? prop.propertyName()
+                : prop.fieldNameOverride().trim();
+            if (!VALID_FIELD_NAME.matcher(fieldName).matches()) {
+                errors.add("Invalid nested document field name '" + fieldName + "' on '"
+                    + pathLabel + "." + prop.propertyName() + "'.");
+                continue;
+            }
+            if (!seen.add(fieldName)) {
+                errors.add("Duplicate nested document field name '" + fieldName + "' on '"
+                    + nestedType.getQualifiedName() + "'.");
+                continue;
+            }
+            Optional<ValueShape> shapeOpt = resolveValueShape(
+                prop.type(), prop.codecClassName(), prop.codecType(),
+                pathLabel + "." + prop.propertyName(), activePath, errors);
+            if (shapeOpt.isEmpty()) {
+                continue;
+            }
+            boolean primitive = prop.type().getKind().isPrimitive();
+            fields.add(new ResolvedField(
+                prop.propertyName(),
+                prop.accessorExpression(),
+                fieldName,
+                false,
+                !primitive,
+                primitive,
+                prop.type(),
+                shapeOpt.get()));
+        }
+        return List.copyOf(fields);
+    }
+
+    private record CandidateProperty(
+        String propertyName,
+        String accessorExpression,
+        TypeMirror type,
+        boolean explicitId,
+        String fieldNameOverride,
+        Optional<String> codecClassName,
+        Optional<TypeElement> codecType
+    ) {
+    }
+
+    private List<CandidateProperty> collectProperties(TypeElement type, List<String> errors) {
+        return type.getKind() == ElementKind.RECORD
+            ? collectRecordProperties(type)
+            : collectClassProperties(type, errors);
+    }
+
+    private List<CandidateProperty> collectRecordProperties(TypeElement recordType) {
+        List<CandidateProperty> result = new ArrayList<>();
+        List<? extends RecordComponentElement> components = recordType.getRecordComponents();
+        if (components == null) {
+            return List.of();
+        }
+        for (RecordComponentElement component : components) {
+            String name = component.getSimpleName().toString();
+            FieldMeta meta = readFieldMeta(component, component.getAccessor());
+            result.add(new CandidateProperty(
+                name,
+                name + "()",
+                component.asType(),
+                meta.explicitId(),
+                meta.fieldName(),
+                meta.codecClassName(),
+                meta.codecType()));
+        }
+        return result;
+    }
+
+    private List<CandidateProperty> collectClassProperties(TypeElement classType, List<String> errors) {
+        List<TypeElement> hierarchy = new ArrayList<>();
+        TypeElement current = classType;
+        while (current != null && !"java.lang.Object".equals(current.getQualifiedName().toString())) {
+            hierarchy.add(0, current);
+            TypeMirror superMirror = current.getSuperclass();
+            if (superMirror != null && superMirror.getKind() == TypeKind.DECLARED
+                && ((DeclaredType) superMirror).asElement() instanceof TypeElement superEl) {
+                current = superEl;
+            } else {
+                current = null;
+            }
+        }
+
+        Map<String, ExecutableElement> getters = new LinkedHashMap<>();
+        for (TypeElement level : hierarchy) {
+            for (Element enclosed : level.getEnclosedElements()) {
+                if (enclosed.getKind() != ElementKind.METHOD) {
+                    continue;
+                }
+                ExecutableElement method = (ExecutableElement) enclosed;
+                if (method.getModifiers().contains(Modifier.PUBLIC)
+                    && !method.getModifiers().contains(Modifier.STATIC)
+                    && method.getParameters().isEmpty()
+                    && method.getReturnType().getKind() != TypeKind.VOID
+                    && method.getThrownTypes().isEmpty()) {
+                    getters.put(method.getSimpleName().toString(), method);
+                }
+            }
+        }
+
+        Map<String, CandidateProperty> ordered = new LinkedHashMap<>();
+        for (TypeElement level : hierarchy) {
+            for (Element enclosed : level.getEnclosedElements()) {
+                if (enclosed.getKind() != ElementKind.FIELD) {
+                    continue;
+                }
+                VariableElement field = (VariableElement) enclosed;
+                Set<Modifier> mods = field.getModifiers();
+                if (mods.contains(Modifier.STATIC) || mods.contains(Modifier.TRANSIENT)) {
+                    if (hasAnnotation(field, SNAPSHOT_ID_ANNOTATION)) {
+                        errors.add("Persisted document snapshot type '" + classType.getQualifiedName()
+                            + "' declares @SnapshotId on static or transient field '" + field.getSimpleName() + "'.");
+                    }
+                    continue;
+                }
+                String name = field.getSimpleName().toString();
+                ExecutableElement getter = findGetter(name, field.asType(), getters);
+                String accessor;
+                if (getter != null) {
+                    accessor = getter.getSimpleName().toString() + "()";
+                } else if (mods.contains(Modifier.PUBLIC)) {
+                    accessor = name;
+                } else {
+                    if (hasAnnotation(field, SNAPSHOT_ID_ANNOTATION)) {
+                        errors.add("Persisted document snapshot type '" + classType.getQualifiedName()
+                            + "' declares @SnapshotId on '" + name + "' which has no safe public accessor.");
+                    }
+                    continue;
+                }
+                FieldMeta meta = readFieldMeta(field, getter);
+                ordered.put(name, new CandidateProperty(
+                    name,
+                    accessor,
+                    field.asType(),
+                    meta.explicitId(),
+                    meta.fieldName(),
+                    meta.codecClassName(),
+                    meta.codecType()));
+            }
+        }
+        return List.copyOf(ordered.values());
+    }
+
+    private static ExecutableElement findGetter(
+        String fieldName,
+        TypeMirror fieldType,
+        Map<String, ExecutableElement> getters
+    ) {
+        String cap = Character.toUpperCase(fieldName.charAt(0)) + fieldName.substring(1);
+        ExecutableElement exact = getters.get("get" + cap);
+        if (exact != null && isCompatibleReturnType(exact.getReturnType(), fieldType)) {
+            return exact;
+        }
+        if (fieldType.getKind() == TypeKind.BOOLEAN
+            || "java.lang.Boolean".equals(declaredQualifiedName(fieldType))) {
+            ExecutableElement isGetter = getters.get("is" + cap);
+            if (isGetter != null && isCompatibleReturnType(isGetter.getReturnType(), fieldType)) {
+                return isGetter;
+            }
+        }
+        ExecutableElement direct = getters.get(fieldName);
+        return (direct != null && isCompatibleReturnType(direct.getReturnType(), fieldType)) ? direct : null;
+    }
+
+    private static boolean isCompatibleReturnType(TypeMirror returnType, TypeMirror fieldType) {
+        if (returnType == null || fieldType == null || returnType.getKind() != fieldType.getKind()) {
+            return false;
+        }
+        if (returnType.getKind().isPrimitive()) {
+            return true;
+        }
+        if (returnType.getKind() == TypeKind.DECLARED && fieldType.getKind() == TypeKind.DECLARED) {
+            return declaredQualifiedName(returnType).equals(declaredQualifiedName(fieldType));
+        }
+        return returnType.toString().equals(fieldType.toString());
+    }
+
+    private String resolveCollectionName(TypeElement targetType, String simpleName) {
+        AnnotationMirror collAnn = findAnnotation(targetType, SNAPSHOT_COLLECTION_ANNOTATION);
+        if (collAnn != null) {
+            String value = readStringMember(collAnn, "value");
+            if (!value.isBlank()) {
+                return value.trim();
+            }
+        }
+        AnnotationMirror tableAnn = findAnnotation(targetType, SNAPSHOT_TABLE_ANNOTATION);
+        if (tableAnn != null) {
+            String value = readStringMember(tableAnn, "value");
+            if (!value.isBlank()) {
+                return value.trim();
+            }
+        }
+        return SnapshotSqlModelResolver.toSnakeCase(simpleName);
+    }
+
+    private record FieldMeta(
+        boolean explicitId,
+        String fieldName,
+        Optional<String> codecClassName,
+        Optional<TypeElement> codecType
+    ) {
+    }
+
+    private FieldMeta readFieldMeta(Element primary, Element secondary) {
+        boolean explicitId = hasAnnotation(primary, SNAPSHOT_ID_ANNOTATION)
+            || (secondary != null && hasAnnotation(secondary, SNAPSHOT_ID_ANNOTATION));
+
+        AnnotationMirror fieldAnn = findAnnotation(primary, SNAPSHOT_FIELD_ANNOTATION);
+        if (fieldAnn == null && secondary != null) {
+            fieldAnn = findAnnotation(secondary, SNAPSHOT_FIELD_ANNOTATION);
+        }
+        String name = "";
+        Optional<TypeElement> codecType = Optional.empty();
+        if (fieldAnn != null) {
+            name = readStringMember(fieldAnn, "value");
+            codecType = readClassTypeElement(fieldAnn, "codec")
+                .filter(el -> !"java.lang.Void".equals(el.getQualifiedName().toString())
+                    && !"void".equals(el.getQualifiedName().toString()));
+        }
+        if (name.isBlank()) {
+            AnnotationMirror colAnn = findAnnotation(primary, SNAPSHOT_COLUMN_ANNOTATION);
+            if (colAnn == null && secondary != null) {
+                colAnn = findAnnotation(secondary, SNAPSHOT_COLUMN_ANNOTATION);
+            }
+            if (colAnn != null) {
+                name = readStringMember(colAnn, "value");
+            }
+        }
+        return new FieldMeta(explicitId, name, codecType.map(el -> el.getQualifiedName().toString()), codecType);
+    }
+
+    private static boolean implementsInterface(TypeElement element, String interfaceFqcn, Set<String> visited) {
+        if (element == null || !visited.add(element.getQualifiedName().toString())) {
+            return false;
+        }
+        for (TypeMirror iface : element.getInterfaces()) {
+            if (iface.getKind() == TypeKind.DECLARED
+                && ((DeclaredType) iface).asElement() instanceof TypeElement ifaceEl) {
+                if (interfaceFqcn.equals(ifaceEl.getQualifiedName().toString())
+                    || implementsInterface(ifaceEl, interfaceFqcn, visited)) {
+                    return true;
+                }
+            }
+        }
+        TypeMirror superMirror = element.getSuperclass();
+        if (superMirror != null && superMirror.getKind() == TypeKind.DECLARED
+            && ((DeclaredType) superMirror).asElement() instanceof TypeElement superEl
+            && !"java.lang.Object".equals(superEl.getQualifiedName().toString())) {
+            return implementsInterface(superEl, interfaceFqcn, visited);
+        }
+        return false;
+    }
+
+    private static boolean hasAnnotation(Element element, String annotationFqcn) {
+        return findAnnotation(element, annotationFqcn) != null;
+    }
+
+    private static AnnotationMirror findAnnotation(Element element, String annotationFqcn) {
+        if (element == null || element.getAnnotationMirrors() == null) {
+            return null;
+        }
+        for (AnnotationMirror mirror : element.getAnnotationMirrors()) {
+            if (mirror.getAnnotationType() != null
+                && mirror.getAnnotationType().asElement() instanceof TypeElement annType
+                && annotationFqcn.equals(annType.getQualifiedName().toString())) {
+                return mirror;
+            }
+        }
+        return null;
+    }
+
+    private static String readStringMember(AnnotationMirror mirror, String memberName) {
+        Object val = readMemberValue(mirror, memberName);
+        return val instanceof String s ? s : "";
+    }
+
+    private static Optional<TypeElement> readClassTypeElement(AnnotationMirror mirror, String memberName) {
+        Object val = readMemberValue(mirror, memberName);
+        if (val instanceof TypeMirror tm && tm.getKind() == TypeKind.DECLARED
+            && ((DeclaredType) tm).asElement() instanceof TypeElement el) {
+            return Optional.of(el);
+        }
+        return Optional.empty();
+    }
+
+    private static Object readMemberValue(AnnotationMirror mirror, String memberName) {
+        if (mirror == null || mirror.getElementValues() == null) {
+            return null;
+        }
+        for (Map.Entry<? extends ExecutableElement, ? extends AnnotationValue> entry : mirror.getElementValues().entrySet()) {
+            if (memberName.equals(entry.getKey().getSimpleName().toString())) {
+                return entry.getValue().getValue();
+            }
+        }
+        return null;
+    }
+
+    private static String declaredQualifiedName(TypeMirror mirror) {
+        if (mirror != null && mirror.getKind() == TypeKind.DECLARED
+            && ((DeclaredType) mirror).asElement() instanceof TypeElement el) {
+            return el.getQualifiedName().toString();
+        }
+        return "";
+    }
+}
