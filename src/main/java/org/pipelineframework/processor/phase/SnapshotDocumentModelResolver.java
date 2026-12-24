@@ -156,6 +156,12 @@ final class SnapshotDocumentModelResolver {
                     + "' must be a Java record or concrete class (found " + kind + ")."));
         }
 
+        if (!targetType.getTypeParameters().isEmpty()) {
+            return new ResolutionResult(
+                Optional.empty(),
+                List.of("Generic persisted document snapshot type '" + targetType.getQualifiedName()
+                    + "' is not supported; use a concrete non-generic record or class."));
+        }
         List<String> errors = new ArrayList<>();
         String simpleName = targetType.getSimpleName().toString();
         String collectionName = resolveCollectionName(targetType, simpleName);
@@ -173,6 +179,12 @@ final class SnapshotDocumentModelResolver {
         }
 
         boolean hasExplicitId = properties.stream().anyMatch(CandidateProperty::explicitId);
+        long selectedIdCount = properties.stream()
+            .filter(prop -> hasExplicitId
+                ? prop.explicitId()
+                : ("id".equals(prop.propertyName()) || "_id".equals(prop.propertyName())))
+            .count();
+        boolean isCompositeKey = selectedIdCount > 1;
         Set<String> activePath = new LinkedHashSet<>();
         activePath.add(targetType.getQualifiedName().toString());
 
@@ -193,7 +205,7 @@ final class SnapshotDocumentModelResolver {
                     + "': expected [A-Za-z_][A-Za-z0-9_-]* (must not start with '$' or contain '.').");
                 continue;
             }
-            if (isId && hasExplicitId && properties.stream().filter(CandidateProperty::explicitId).count() > 1 && "_id".equals(fieldName)) {
+            if (isId && isCompositeKey && "_id".equals(fieldName)) {
                 errors.add("Composite primary-key component '" + prop.propertyName() + "' on '"
                     + targetType.getQualifiedName() + "' cannot map to reserved field name '_id'.");
                 continue;
@@ -273,15 +285,17 @@ final class SnapshotDocumentModelResolver {
                 TypeElement codecEl = codecType.get();
                 if (codecEl.getKind() != ElementKind.CLASS
                     || codecEl.getModifiers().contains(Modifier.ABSTRACT)
-                    || !codecEl.getModifiers().contains(Modifier.PUBLIC)) {
+                    || !codecEl.getModifiers().contains(Modifier.PUBLIC)
+                    || (codecEl.getNestingKind() == javax.lang.model.element.NestingKind.MEMBER
+                        && !codecEl.getModifiers().contains(Modifier.STATIC))) {
                     errors.add("Invalid @SnapshotField(codec = " + codecClassName.get() + ") on '"
-                        + pathLabel + "': codec must be a concrete public class implementing "
+                        + pathLabel + "': codec must be a concrete public top-level or static nested class implementing "
                         + DOCUMENT_CODEC_INTERFACE + "<T, S>.");
                     return Optional.empty();
                 }
                 if (!hasPublicNoArgConstructor(codecEl)) {
                     errors.add("Invalid @SnapshotField(codec = " + codecClassName.get() + ") on '"
-                        + pathLabel + "': codec must declare a public no-argument constructor.");
+                        + pathLabel + "': codec must declare a public no-argument constructor with no checked exceptions.");
                     return Optional.empty();
                 }
                 Optional<TypeMirror> domainTypeOpt = resolveDocumentCodecDomainType(codecEl, new HashSet<>());
@@ -432,6 +446,11 @@ final class SnapshotDocumentModelResolver {
             if (el.getKind() == ElementKind.RECORD
                 || (el.getKind() == ElementKind.CLASS && !el.getModifiers().contains(Modifier.ABSTRACT)
                     && !fqcn.startsWith("java."))) {
+                if (!el.getTypeParameters().isEmpty()) {
+                    errors.add("Generic nested document type '" + declared + "' on '" + pathLabel
+                        + "' is not supported; use a concrete non-generic record/class or @SnapshotField(codec = ...).");
+                    return Optional.empty();
+                }
                 List<ResolvedField> nestedFields = resolveNestedFields(el, pathLabel, activePath, errors);
                 if (nestedFields.isEmpty()) {
                     errors.add("Nested document type '" + fqcn + "' on '" + pathLabel
@@ -622,17 +641,22 @@ final class SnapshotDocumentModelResolver {
                     continue;
                 }
                 ExecutableElement method = (ExecutableElement) enclosed;
-                if (method.getModifiers().contains(Modifier.PUBLIC)
+                String methodName = method.getSimpleName().toString();
+                boolean safeSignature = method.getModifiers().contains(Modifier.PUBLIC)
                     && !method.getModifiers().contains(Modifier.STATIC)
                     && method.getParameters().isEmpty()
-                    && method.getReturnType().getKind() != TypeKind.VOID) {
-                    String methodName = method.getSimpleName().toString();
-                    if (method.getThrownTypes().isEmpty()) {
-                        getters.put(methodName, method);
-                        unsafeAnnotatedIdMethods.remove(methodName);
-                    } else if (hasAnnotation(method, SNAPSHOT_ID_ANNOTATION)) {
+                    && method.getReturnType().getKind() != TypeKind.VOID;
+                if (!safeSignature) {
+                    if (hasAnnotation(method, SNAPSHOT_ID_ANNOTATION)) {
                         unsafeAnnotatedIdMethods.add(methodName);
                     }
+                    continue;
+                }
+                if (!hasCheckedExceptions(method.getThrownTypes())) {
+                    getters.put(methodName, method);
+                    unsafeAnnotatedIdMethods.remove(methodName);
+                } else if (hasAnnotation(method, SNAPSHOT_ID_ANNOTATION)) {
+                    unsafeAnnotatedIdMethods.add(methodName);
                 }
             }
         }
@@ -824,25 +848,70 @@ final class SnapshotDocumentModelResolver {
             if (enclosed.getKind() == ElementKind.CONSTRUCTOR
                 && enclosed instanceof ExecutableElement ctor
                 && ctor.getModifiers().contains(Modifier.PUBLIC)
-                && ctor.getParameters().isEmpty()) {
+                && ctor.getParameters().isEmpty()
+                && !hasCheckedExceptions(ctor.getThrownTypes())) {
                 return true;
             }
         }
         return false;
     }
 
+    private static boolean hasCheckedExceptions(List<? extends TypeMirror> thrownTypes) {
+        if (thrownTypes == null || thrownTypes.isEmpty()) {
+            return false;
+        }
+        for (TypeMirror thrown : thrownTypes) {
+            if (!isUncheckedThrowable(thrown, new HashSet<>())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isUncheckedThrowable(TypeMirror type, Set<String> visited) {
+        if (type == null || type.getKind() != TypeKind.DECLARED
+            || !(((DeclaredType) type).asElement() instanceof TypeElement el)) {
+            return false;
+        }
+        String fqcn = el.getQualifiedName().toString();
+        if (!visited.add(fqcn)) {
+            return false;
+        }
+        if ("java.lang.RuntimeException".equals(fqcn) || "java.lang.Error".equals(fqcn)) {
+            return true;
+        }
+        if ("java.lang.Throwable".equals(fqcn) || "java.lang.Exception".equals(fqcn)
+            || "java.lang.Object".equals(fqcn)) {
+            return false;
+        }
+        return isUncheckedThrowable(el.getSuperclass(), visited);
+    }
+
     private Optional<TypeMirror> resolveDocumentCodecDomainType(TypeElement element, Set<String> visited) {
+        return resolveDocumentCodecDomainType(element, Map.of(), visited);
+    }
+
+    private Optional<TypeMirror> resolveDocumentCodecDomainType(
+        TypeElement element,
+        Map<String, TypeMirror> substitutions,
+        Set<String> visited
+    ) {
         if (element == null || !visited.add(element.getQualifiedName().toString())) {
             return Optional.empty();
         }
         for (TypeMirror iface : element.getInterfaces()) {
             if (iface.getKind() == TypeKind.DECLARED
                 && ((DeclaredType) iface).asElement() instanceof TypeElement ifaceEl) {
+                DeclaredType ifaceDeclared = (DeclaredType) iface;
                 if (DOCUMENT_CODEC_INTERFACE.equals(ifaceEl.getQualifiedName().toString())) {
-                    List<? extends TypeMirror> args = ((DeclaredType) iface).getTypeArguments();
-                    return args.isEmpty() ? Optional.empty() : Optional.of(args.getFirst());
+                    List<? extends TypeMirror> args = ifaceDeclared.getTypeArguments();
+                    if (args.isEmpty()) {
+                        return Optional.empty();
+                    }
+                    return Optional.of(substituteType(args.getFirst(), substitutions));
                 }
-                Optional<TypeMirror> nested = resolveDocumentCodecDomainType(ifaceEl, visited);
+                Map<String, TypeMirror> nextSubs = bindTypeArguments(ifaceEl, ifaceDeclared, substitutions);
+                Optional<TypeMirror> nested = resolveDocumentCodecDomainType(ifaceEl, nextSubs, visited);
                 if (nested.isPresent()) {
                     return nested;
                 }
@@ -852,12 +921,58 @@ final class SnapshotDocumentModelResolver {
         if (superMirror != null && superMirror.getKind() == TypeKind.DECLARED
             && ((DeclaredType) superMirror).asElement() instanceof TypeElement superEl
             && !"java.lang.Object".equals(superEl.getQualifiedName().toString())) {
-            return resolveDocumentCodecDomainType(superEl, visited);
+            Map<String, TypeMirror> nextSubs = bindTypeArguments(superEl, (DeclaredType) superMirror, substitutions);
+            return resolveDocumentCodecDomainType(superEl, nextSubs, visited);
         }
         return Optional.empty();
     }
 
+    private static Map<String, TypeMirror> bindTypeArguments(
+        TypeElement target,
+        DeclaredType usage,
+        Map<String, TypeMirror> parentSubs
+    ) {
+        var params = target.getTypeParameters();
+        var args = usage.getTypeArguments();
+        if (params.isEmpty() || args.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, TypeMirror> result = new LinkedHashMap<>();
+        int count = Math.min(params.size(), args.size());
+        for (int i = 0; i < count; i++) {
+            result.put(params.get(i).getSimpleName().toString(), substituteType(args.get(i), parentSubs));
+        }
+        return result;
+    }
+
+    private static TypeMirror substituteType(TypeMirror type, Map<String, TypeMirror> substitutions) {
+        if (type != null && type.getKind() == TypeKind.TYPEVAR) {
+            String name = type.toString();
+            if (substitutions.containsKey(name)) {
+                return substitutions.get(name);
+            }
+        }
+        return type;
+    }
+
     private static boolean isCodecDomainCompatible(TypeMirror codecDomainType, TypeMirror fieldType) {
+        if (codecDomainType == null || fieldType == null) {
+            return false;
+        }
+        if (fieldType.getKind().isPrimitive()) {
+            String boxed = switch (fieldType.getKind()) {
+                case BOOLEAN -> "java.lang.Boolean";
+                case BYTE -> "java.lang.Byte";
+                case SHORT -> "java.lang.Short";
+                case INT -> "java.lang.Integer";
+                case LONG -> "java.lang.Long";
+                case FLOAT -> "java.lang.Float";
+                case DOUBLE -> "java.lang.Double";
+                case CHAR -> "java.lang.Character";
+                default -> "";
+            };
+            return boxed.equals(declaredQualifiedName(codecDomainType));
+        }
         return isCompatibleReturnType(codecDomainType, fieldType);
     }
 
