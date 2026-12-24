@@ -34,6 +34,7 @@ public class SideEffectBeanService {
 
     private final GenerationPathResolver pathResolver;
     private final SnapshotSqlAdapterGenerator snapshotSqlAdapterGenerator = new SnapshotSqlAdapterGenerator();
+    private final SnapshotDocumentAdapterGenerator snapshotDocumentAdapterGenerator = new SnapshotDocumentAdapterGenerator();
 
     public SideEffectBeanService(GenerationPathResolver pathResolver) {
         this.pathResolver = Objects.requireNonNull(pathResolver, "pathResolver must not be null");
@@ -127,7 +128,13 @@ public class SideEffectBeanService {
                 .map(PersistenceRepresentationMapping::representationType)
                 .orElse(observedType instanceof ClassName cn ? cn : null);
             if (persistedTarget != null) {
-                snapshotSqlAdapterGenerator.generateIfSupported(ctx, persistedTarget, packageName, role, outputDir);
+                PersistenceBackendSelector.Selection backend = PersistenceBackendSelector.resolve(ctx);
+                if (backend.sqlEnabled()) {
+                    snapshotSqlAdapterGenerator.generateIfSupported(ctx, persistedTarget, packageName, role, outputDir);
+                }
+                if (backend.documentEnabled()) {
+                    snapshotDocumentAdapterGenerator.generateIfSupported(ctx, persistedTarget, packageName, role, outputDir);
+                }
             }
         }
     }
