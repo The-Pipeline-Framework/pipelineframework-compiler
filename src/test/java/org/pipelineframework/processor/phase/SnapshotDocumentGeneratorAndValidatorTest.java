@@ -232,15 +232,195 @@ class SnapshotDocumentGeneratorAndValidatorTest {
     }
 
     @Test
+    void supportsSnapshotTtlForInstantOffsetDateTimeLongAndOptional() throws Exception {
+        String instantTtl = """
+            package com.example.doc;
+
+            import java.time.Instant;
+            import java.util.UUID;
+            import org.pipelineframework.persistence.annotation.SnapshotTtl;
+
+            public record EphemeralSession(
+                UUID id,
+                String userId,
+                @SnapshotTtl Instant expiresAt
+            ) {}
+            """;
+        Path instantOut = tempDir.resolve("gen-ttl-instant");
+        List<String> instantErrors = runWithJavac(
+            Map.of("com/example/doc/EphemeralSession.java", instantTtl),
+            "com.example.doc.EphemeralSession",
+            instantOut);
+        assertTrue(instantErrors.isEmpty(), "Expected zero validation errors, got: " + instantErrors);
+        String instantAdapter = Files.readString(
+            instantOut.resolve("com/example/doc/EphemeralSessionSnapshotDocumentAdapter.java"), StandardCharsets.UTF_8);
+        assertTrue(instantAdapter.contains("Optional.of(\"expiresAt\")"));
+        assertTrue(instantAdapter.contains("sink.putTtlEpochSeconds(\"expiresAt\""));
+        assertTrue(instantAdapter.contains(".getEpochSecond()"));
+
+        String optionalOffsetTtl = """
+            package com.example.doc;
+
+            import java.time.OffsetDateTime;
+            import java.util.Optional;
+            import java.util.UUID;
+            import org.pipelineframework.persistence.annotation.SnapshotTtl;
+
+            public record OptionalTtlDoc(
+                UUID id,
+                @SnapshotTtl("expire_epoch") Optional<OffsetDateTime> retentionUntil
+            ) {}
+            """;
+        Path optOut = tempDir.resolve("gen-ttl-opt");
+        List<String> optErrors = runWithJavac(
+            Map.of("com/example/doc/OptionalTtlDoc.java", optionalOffsetTtl),
+            "com.example.doc.OptionalTtlDoc",
+            optOut);
+        assertTrue(optErrors.isEmpty(), "Expected zero validation errors, got: " + optErrors);
+        String optAdapter = Files.readString(
+            optOut.resolve("com/example/doc/OptionalTtlDocSnapshotDocumentAdapter.java"), StandardCharsets.UTF_8);
+        assertTrue(optAdapter.contains("Optional.of(\"expire_epoch\")"));
+        assertTrue(optAdapter.contains("sink.putTtlEpochSeconds(\"expire_epoch\""));
+        assertTrue(optAdapter.contains(".toEpochSecond()"));
+
+        String primitiveLongTtl = """
+            package com.example.doc;
+
+            import java.util.UUID;
+            import org.pipelineframework.persistence.annotation.SnapshotTtl;
+
+            public record EpochLongDoc(UUID id, @SnapshotTtl long ttl) {}
+            """;
+        Path longOut = tempDir.resolve("gen-ttl-long");
+        List<String> longErrors = runWithJavac(
+            Map.of("com/example/doc/EpochLongDoc.java", primitiveLongTtl),
+            "com.example.doc.EpochLongDoc",
+            longOut);
+        assertTrue(longErrors.isEmpty(), "Expected zero validation errors, got: " + longErrors);
+        String longAdapter = Files.readString(
+            longOut.resolve("com/example/doc/EpochLongDocSnapshotDocumentAdapter.java"), StandardCharsets.UTF_8);
+        assertTrue(longAdapter.contains("Optional.of(\"ttl\")"));
+        assertTrue(longAdapter.contains("sink.putTtlEpochSeconds(\"ttl\", value.ttl())"));
+    }
+
+    @Test
+    void rejectsInvalidSnapshotTtlDeclarations() throws Exception {
+        String duplicateTtl = """
+            package com.example.doc;
+            import java.time.Instant;
+            import java.util.UUID;
+            import org.pipelineframework.persistence.annotation.SnapshotTtl;
+            public record TwoTtls(UUID id, @SnapshotTtl Instant first, @SnapshotTtl Instant second) {}
+            """;
+        List<String> dupErrors = runWithJavac(
+            Map.of("com/example/doc/TwoTtls.java", duplicateTtl),
+            "com.example.doc.TwoTtls",
+            tempDir.resolve("gen-ttl-dup"));
+        assertTrue(dupErrors.stream().anyMatch(e -> e.contains("multiple @SnapshotTtl")),
+            "Expected duplicate @SnapshotTtl error, got: " + dupErrors);
+
+        String ttlOnId = """
+            package com.example.doc;
+            import org.pipelineframework.persistence.annotation.SnapshotId;
+            import org.pipelineframework.persistence.annotation.SnapshotTtl;
+            public record IdAsTtl(@SnapshotId @SnapshotTtl long id) {}
+            """;
+        List<String> idErrors = runWithJavac(
+            Map.of("com/example/doc/IdAsTtl.java", ttlOnId),
+            "com.example.doc.IdAsTtl",
+            tempDir.resolve("gen-ttl-id"));
+        assertTrue(idErrors.stream().anyMatch(e -> e.contains("@SnapshotTtl cannot be combined with primary-key")),
+            "Expected ID+TTL error, got: " + idErrors);
+
+        String stringTtl = """
+            package com.example.doc;
+            import java.util.UUID;
+            import org.pipelineframework.persistence.annotation.SnapshotTtl;
+            public record StringTtl(UUID id, @SnapshotTtl String expiresAt) {}
+            """;
+        List<String> typeErrors = runWithJavac(
+            Map.of("com/example/doc/StringTtl.java", stringTtl),
+            "com.example.doc.StringTtl",
+            tempDir.resolve("gen-ttl-type"));
+        assertTrue(typeErrors.stream().anyMatch(e -> e.contains("Unsupported @SnapshotTtl type")),
+            "Expected unsupported TTL type error, got: " + typeErrors);
+
+        String nestedChild = """
+            package com.example.doc;
+            import java.time.Instant;
+            import org.pipelineframework.persistence.annotation.SnapshotTtl;
+            public record NestedMeta(@SnapshotTtl Instant expiresAt) {}
+            """;
+        String parentDoc = """
+            package com.example.doc;
+            import java.util.UUID;
+            public record ParentWithNestedTtl(UUID id, NestedMeta meta) {}
+            """;
+        List<String> nestedErrors = runWithJavac(
+            Map.of(
+                "com/example/doc/NestedMeta.java", nestedChild,
+                "com/example/doc/ParentWithNestedTtl.java", parentDoc),
+            "com.example.doc.ParentWithNestedTtl",
+            tempDir.resolve("gen-ttl-nested"));
+        assertTrue(nestedErrors.stream().anyMatch(e -> e.contains("only supported on top-level")),
+            "Expected nested TTL error, got: " + nestedErrors);
+
+        String computedRecordMethod = """
+            package com.example.doc;
+            import java.time.Instant;
+            import java.util.UUID;
+            import org.pipelineframework.persistence.annotation.SnapshotTtl;
+            public record ComputedTtlRecord(UUID id) {
+                @SnapshotTtl public Instant expiresAt() { return Instant.EPOCH; }
+            }
+            """;
+        List<String> computedErrors = runWithJavac(
+            Map.of("com/example/doc/ComputedTtlRecord.java", computedRecordMethod),
+            "com.example.doc.ComputedTtlRecord",
+            tempDir.resolve("gen-ttl-computed"));
+        assertTrue(computedErrors.stream().anyMatch(e -> e.contains("must be declared on a record component")),
+            "Expected computed record method TTL error, got: " + computedErrors);
+
+        String conflictingNames = """
+            package com.example.doc;
+            import java.time.Instant;
+            import java.util.UUID;
+            import org.pipelineframework.persistence.annotation.SnapshotField;
+            import org.pipelineframework.persistence.annotation.SnapshotTtl;
+            public record ConflictTtl(UUID id, @SnapshotField("a") @SnapshotTtl("b") Instant expiresAt) {}
+            """;
+        List<String> conflictErrors = runWithJavac(
+            Map.of("com/example/doc/ConflictTtl.java", conflictingNames),
+            "com.example.doc.ConflictTtl",
+            tempDir.resolve("gen-ttl-conflict"));
+        assertTrue(conflictErrors.stream().anyMatch(e -> e.contains("Conflicting document field names")),
+            "Expected conflicting name error, got: " + conflictErrors);
+    }
+
+    @Test
     void persistenceBackendSelectorHonorsExplicitBackendAndProviderOptions() {
         PipelineCompilationContext mongoBackend = mock(PipelineCompilationContext.class);
         when(mongoBackend.getCompilerOptions()).thenReturn(new PipelineCompilerOptions(Map.of("persistence.backend", "mongodb")));
         assertEquals(new PersistenceBackendSelector.Selection(false, true), PersistenceBackendSelector.resolve(mongoBackend));
 
+        PipelineCompilationContext dynamoBackend = mock(PipelineCompilationContext.class);
+        when(dynamoBackend.getCompilerOptions()).thenReturn(new PipelineCompilerOptions(Map.of("persistence.backend", "dynamodb")));
+        assertEquals(new PersistenceBackendSelector.Selection(false, true), PersistenceBackendSelector.resolve(dynamoBackend));
+
         PipelineCompilationContext mongoProvider = mock(PipelineCompilationContext.class);
         when(mongoProvider.getCompilerOptions()).thenReturn(new PipelineCompilerOptions(Map.of(
             "persistence.provider.class", PersistenceBackendSelector.MONGO_PROVIDER_FQCN)));
         assertEquals(new PersistenceBackendSelector.Selection(false, true), PersistenceBackendSelector.resolve(mongoProvider));
+
+        PipelineCompilationContext dynamoProvider = mock(PipelineCompilationContext.class);
+        when(dynamoProvider.getCompilerOptions()).thenReturn(new PipelineCompilerOptions(Map.of(
+            "persistence.provider.class", PersistenceBackendSelector.DYNAMODB_PROVIDER_FQCN)));
+        assertEquals(new PersistenceBackendSelector.Selection(false, true), PersistenceBackendSelector.resolve(dynamoProvider));
+
+        PipelineCompilationContext dynamoSimple = mock(PipelineCompilationContext.class);
+        when(dynamoSimple.getCompilerOptions()).thenReturn(new PipelineCompilerOptions(Map.of(
+            "persistence.provider.class", "DynamoDbPersistenceProvider")));
+        assertEquals(new PersistenceBackendSelector.Selection(false, true), PersistenceBackendSelector.resolve(dynamoSimple));
 
         PipelineCompilationContext allBackends = mock(PipelineCompilationContext.class);
         when(allBackends.getCompilerOptions()).thenReturn(new PipelineCompilerOptions(Map.of("persistence.backend", "all")));

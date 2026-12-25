@@ -56,6 +56,8 @@ final class SnapshotDocumentModelResolver {
         "org.pipelineframework.persistence.annotation.SnapshotColumn";
     static final String SNAPSHOT_ID_ANNOTATION =
         "org.pipelineframework.persistence.annotation.SnapshotId";
+    static final String SNAPSHOT_TTL_ANNOTATION =
+        "org.pipelineframework.persistence.annotation.SnapshotTtl";
     private static final String DOCUMENT_CODEC_INTERFACE =
         "org.pipelineframework.persistence.document.DocumentCodec";
     private static final String PAYLOAD_REFERENCE_FQCN =
@@ -120,6 +122,7 @@ final class SnapshotDocumentModelResolver {
         String accessorExpression,
         String fieldName,
         boolean idField,
+        boolean ttlField,
         boolean nullable,
         boolean primitive,
         TypeMirror rawType,
@@ -131,7 +134,8 @@ final class SnapshotDocumentModelResolver {
         TypeElement targetType,
         String collectionName,
         List<ResolvedField> idFields,
-        List<ResolvedField> allFields
+        List<ResolvedField> allFields,
+        Optional<String> ttlField
     ) {
         boolean compositeId() {
             return idFields.size() > 1;
@@ -191,11 +195,20 @@ final class SnapshotDocumentModelResolver {
         List<ResolvedField> allFields = new ArrayList<>(properties.size());
         List<ResolvedField> idFields = new ArrayList<>();
         Set<String> seenFields = new HashSet<>();
+        Optional<String> ttlField = Optional.empty();
 
         for (CandidateProperty prop : properties) {
             boolean isId = hasExplicitId
                 ? prop.explicitId()
                 : ("id".equals(prop.propertyName()) || "_id".equals(prop.propertyName()));
+            boolean isTtl = prop.explicitTtl();
+            if (!prop.conflictingTtlName().isBlank()) {
+                errors.add("Conflicting document field names on '" + targetType.getQualifiedName()
+                    + "." + prop.propertyName() + "': @SnapshotField specifies '"
+                    + prop.fieldNameOverride().trim() + "' while @SnapshotTtl specifies '"
+                    + prop.conflictingTtlName().trim() + "'.");
+                continue;
+            }
             String fieldName = prop.fieldNameOverride().isBlank()
                 ? prop.propertyName()
                 : prop.fieldNameOverride().trim();
@@ -220,6 +233,17 @@ final class SnapshotDocumentModelResolver {
                     + targetType.getQualifiedName() + "'.");
                 continue;
             }
+            if (isTtl && isId) {
+                errors.add("@SnapshotTtl cannot be combined with primary-key field '"
+                    + prop.propertyName() + "' on '" + targetType.getQualifiedName() + "'.");
+                continue;
+            }
+            if (isTtl && prop.codecClassName().isPresent()) {
+                errors.add("@SnapshotTtl on '" + targetType.getQualifiedName() + "." + prop.propertyName()
+                    + "' cannot be combined with a custom DocumentCodec; use Instant, OffsetDateTime, "
+                    + "long, Long, or Optional of those types.");
+                continue;
+            }
 
             Optional<ValueShape> shapeOpt = resolveValueShape(
                 prop.type(), prop.codecClassName(), prop.codecType(),
@@ -234,6 +258,22 @@ final class SnapshotDocumentModelResolver {
                     + "': document _id components must be scalar values or a custom DocumentCodec.");
                 continue;
             }
+            if (isTtl) {
+                if (!isValidTtlShape(shape)) {
+                    errors.add("Unsupported @SnapshotTtl type '" + prop.type() + "' on '"
+                        + targetType.getQualifiedName() + "." + prop.propertyName()
+                        + "': supported types are Instant, OffsetDateTime, long, Long, "
+                        + "Optional<Instant>, Optional<OffsetDateTime>, and Optional<Long>.");
+                    continue;
+                }
+                if (ttlField.isPresent()) {
+                    errors.add("Persisted document snapshot type '" + targetType.getQualifiedName()
+                        + "' declares multiple @SnapshotTtl fields ('" + ttlField.get()
+                        + "' and '" + fieldName + "'); at most one @SnapshotTtl field is supported.");
+                    continue;
+                }
+                ttlField = Optional.of(fieldName);
+            }
             boolean primitive = prop.type().getKind().isPrimitive();
             boolean nullable = !isId && !primitive;
             ResolvedField resolved = new ResolvedField(
@@ -241,6 +281,7 @@ final class SnapshotDocumentModelResolver {
                 prop.accessorExpression(),
                 fieldName,
                 isId,
+                isTtl,
                 nullable,
                 primitive,
                 prop.type(),
@@ -261,7 +302,8 @@ final class SnapshotDocumentModelResolver {
         }
 
         return new ResolutionResult(
-            Optional.of(new ResolvedDocument(targetType, collectionName, List.copyOf(idFields), List.copyOf(allFields))),
+            Optional.of(new ResolvedDocument(
+                targetType, collectionName, List.copyOf(idFields), List.copyOf(allFields), ttlField)),
             List.of());
     }
 
@@ -270,6 +312,16 @@ final class SnapshotDocumentModelResolver {
             return scalar.isSupportedIdScalar();
         }
         return shape instanceof CustomCodecShape;
+    }
+
+    private static boolean isValidTtlShape(ValueShape shape) {
+        ValueShape inner = shape instanceof OptionalShape opt ? opt.elementShape() : shape;
+        if (inner instanceof ScalarShape scalar) {
+            return scalar.kind() == ScalarKind.INSTANT
+                || scalar.kind() == ScalarKind.OFFSET_DATE_TIME
+                || scalar.kind() == ScalarKind.LONG;
+        }
+        return false;
     }
 
     private Optional<ValueShape> resolveValueShape(
@@ -543,6 +595,11 @@ final class SnapshotDocumentModelResolver {
         List<ResolvedField> fields = new ArrayList<>(props.size());
         Set<String> seen = new HashSet<>();
         for (CandidateProperty prop : props) {
+            if (prop.explicitTtl()) {
+                errors.add("@SnapshotTtl is only supported on top-level snapshot fields (found on '"
+                    + pathLabel + "." + prop.propertyName() + "').");
+                continue;
+            }
             String fieldName = prop.fieldNameOverride().isBlank()
                 ? prop.propertyName()
                 : prop.fieldNameOverride().trim();
@@ -573,6 +630,7 @@ final class SnapshotDocumentModelResolver {
                 prop.accessorExpression(),
                 fieldName,
                 false,
+                false,
                 !primitive,
                 primitive,
                 prop.type(),
@@ -586,7 +644,9 @@ final class SnapshotDocumentModelResolver {
         String accessorExpression,
         TypeMirror type,
         boolean explicitId,
+        boolean explicitTtl,
         String fieldNameOverride,
+        String conflictingTtlName,
         Optional<String> codecClassName,
         Optional<TypeElement> codecType
     ) {
@@ -594,27 +654,50 @@ final class SnapshotDocumentModelResolver {
 
     private List<CandidateProperty> collectProperties(TypeElement type, List<String> errors) {
         return type.getKind() == ElementKind.RECORD
-            ? collectRecordProperties(type)
+            ? collectRecordProperties(type, errors)
             : collectClassProperties(type, errors);
     }
 
-    private List<CandidateProperty> collectRecordProperties(TypeElement recordType) {
+    private List<CandidateProperty> collectRecordProperties(TypeElement recordType, List<String> errors) {
         List<CandidateProperty> result = new ArrayList<>();
         List<? extends RecordComponentElement> components = recordType.getRecordComponents();
         if (components == null) {
             return List.of();
         }
+        Set<String> componentNames = new HashSet<>();
+        Set<Element> componentAccessors = new HashSet<>();
         for (RecordComponentElement component : components) {
             String name = component.getSimpleName().toString();
+            componentNames.add(name);
+            if (component.getAccessor() != null) {
+                componentAccessors.add(component.getAccessor());
+            }
             FieldMeta meta = readFieldMeta(component, component.getAccessor());
             result.add(new CandidateProperty(
                 name,
                 name + "()",
                 component.asType(),
                 meta.explicitId(),
+                meta.explicitTtl(),
                 meta.fieldName(),
+                meta.conflictingTtlName(),
                 meta.codecClassName(),
                 meta.codecType()));
+        }
+        for (Element enclosed : recordType.getEnclosedElements()) {
+            if (enclosed.getKind() == ElementKind.METHOD
+                && !componentAccessors.contains(enclosed)
+                && hasAnnotation(enclosed, SNAPSHOT_TTL_ANNOTATION)) {
+                errors.add("@SnapshotTtl on record '" + recordType.getQualifiedName()
+                    + "' must be declared on a record component or its accessor method (found on '"
+                    + enclosed.getSimpleName() + "').");
+            } else if (enclosed.getKind() == ElementKind.FIELD
+                && !componentNames.contains(enclosed.getSimpleName().toString())
+                && hasAnnotation(enclosed, SNAPSHOT_TTL_ANNOTATION)) {
+                errors.add("@SnapshotTtl on record '" + recordType.getQualifiedName()
+                    + "' must be declared on a record component or its accessor method (found on field '"
+                    + enclosed.getSimpleName() + "').");
+            }
         }
         return result;
     }
@@ -635,6 +718,9 @@ final class SnapshotDocumentModelResolver {
 
         Map<String, ExecutableElement> getters = new LinkedHashMap<>();
         Set<String> unsafeAnnotatedIdMethods = new HashSet<>();
+        Set<String> unsafeAnnotatedTtlMethods = new HashSet<>();
+        List<ExecutableElement> allAnnotatedTtlMethods = new ArrayList<>();
+        Set<ExecutableElement> handledTtlMethods = new HashSet<>();
         for (TypeElement level : hierarchy) {
             for (Element enclosed : level.getEnclosedElements()) {
                 if (enclosed.getKind() != ElementKind.METHOD) {
@@ -642,6 +728,10 @@ final class SnapshotDocumentModelResolver {
                 }
                 ExecutableElement method = (ExecutableElement) enclosed;
                 String methodName = method.getSimpleName().toString();
+                boolean hasTtl = hasAnnotation(method, SNAPSHOT_TTL_ANNOTATION);
+                if (hasTtl) {
+                    allAnnotatedTtlMethods.add(method);
+                }
                 boolean safeSignature = method.getModifiers().contains(Modifier.PUBLIC)
                     && !method.getModifiers().contains(Modifier.STATIC)
                     && method.getParameters().isEmpty()
@@ -650,13 +740,21 @@ final class SnapshotDocumentModelResolver {
                     if (hasAnnotation(method, SNAPSHOT_ID_ANNOTATION)) {
                         unsafeAnnotatedIdMethods.add(methodName);
                     }
+                    if (hasTtl) {
+                        unsafeAnnotatedTtlMethods.add(methodName);
+                    }
                     continue;
                 }
                 if (!hasCheckedExceptions(method.getThrownTypes())) {
                     getters.put(methodName, method);
                     unsafeAnnotatedIdMethods.remove(methodName);
-                } else if (hasAnnotation(method, SNAPSHOT_ID_ANNOTATION)) {
-                    unsafeAnnotatedIdMethods.add(methodName);
+                } else {
+                    if (hasAnnotation(method, SNAPSHOT_ID_ANNOTATION)) {
+                        unsafeAnnotatedIdMethods.add(methodName);
+                    }
+                    if (hasTtl) {
+                        unsafeAnnotatedTtlMethods.add(methodName);
+                    }
                 }
             }
         }
@@ -674,31 +772,54 @@ final class SnapshotDocumentModelResolver {
                         errors.add("Persisted document snapshot type '" + classType.getQualifiedName()
                             + "' declares @SnapshotId on static or transient field '" + field.getSimpleName() + "'.");
                     }
+                    if (hasAnnotation(field, SNAPSHOT_TTL_ANNOTATION)) {
+                        errors.add("Persisted document snapshot type '" + classType.getQualifiedName()
+                            + "' declares @SnapshotTtl on static or transient field '" + field.getSimpleName() + "'.");
+                    }
                     continue;
                 }
                 String name = field.getSimpleName().toString();
                 ExecutableElement getter = findGetter(name, field.asType(), getters);
                 boolean annotatedIdOnField = hasAnnotation(field, SNAPSHOT_ID_ANNOTATION);
-                if (getter == null && hasUnsafeAnnotatedIdGetter(name, unsafeAnnotatedIdMethods)) {
+                boolean annotatedTtlOnField = hasAnnotation(field, SNAPSHOT_TTL_ANNOTATION);
+                if (getter == null && hasUnsafeAnnotatedGetter(name, unsafeAnnotatedIdMethods)) {
                     errors.add("Persisted document snapshot type '" + classType.getQualifiedName()
-                        + "' declares @SnapshotId on a throwing getter for '" + name + "'.");
+                        + "' declares @SnapshotId on an inaccessible, invalid, or throwing getter for '" + name + "'.");
                     continue;
                 }
-                if (getter == null && hasIncompatibleAnnotatedIdGetter(name, field.asType(), getters)) {
+                if (getter == null && hasUnsafeAnnotatedGetter(name, unsafeAnnotatedTtlMethods)) {
+                    errors.add("Persisted document snapshot type '" + classType.getQualifiedName()
+                        + "' declares @SnapshotTtl on an inaccessible, invalid, or throwing getter for '" + name + "'.");
+                    markMatchingMethodsHandled(name, allAnnotatedTtlMethods, handledTtlMethods);
+                    continue;
+                }
+                if (getter == null && hasIncompatibleAnnotatedGetter(name, field.asType(), getters, SNAPSHOT_ID_ANNOTATION)) {
                     errors.add("Persisted document snapshot type '" + classType.getQualifiedName()
                         + "' declares @SnapshotId on a getter whose return type is incompatible with field '"
                         + name + "' (" + field.asType() + ").");
                     continue;
                 }
+                if (getter == null && hasIncompatibleAnnotatedGetter(name, field.asType(), getters, SNAPSHOT_TTL_ANNOTATION)) {
+                    errors.add("Persisted document snapshot type '" + classType.getQualifiedName()
+                        + "' declares @SnapshotTtl on a getter whose return type is incompatible with field '"
+                        + name + "' (" + field.asType() + ").");
+                    markMatchingMethodsHandled(name, allAnnotatedTtlMethods, handledTtlMethods);
+                    continue;
+                }
                 String accessor;
                 if (getter != null) {
                     accessor = getter.getSimpleName().toString() + "()";
+                    handledTtlMethods.add(getter);
                 } else if (mods.contains(Modifier.PUBLIC)) {
                     accessor = name;
                 } else {
                     if (annotatedIdOnField) {
                         errors.add("Persisted document snapshot type '" + classType.getQualifiedName()
                             + "' declares @SnapshotId on '" + name + "' which has no safe public accessor.");
+                    }
+                    if (annotatedTtlOnField) {
+                        errors.add("Persisted document snapshot type '" + classType.getQualifiedName()
+                            + "' declares @SnapshotTtl on '" + name + "' which has no safe public accessor.");
                     }
                     continue;
                 }
@@ -708,12 +829,35 @@ final class SnapshotDocumentModelResolver {
                     accessor,
                     field.asType(),
                     meta.explicitId(),
+                    meta.explicitTtl(),
                     meta.fieldName(),
+                    meta.conflictingTtlName(),
                     meta.codecClassName(),
                     meta.codecType()));
             }
         }
+        for (ExecutableElement method : allAnnotatedTtlMethods) {
+            if (!handledTtlMethods.contains(method)) {
+                errors.add("Persisted document snapshot type '" + classType.getQualifiedName()
+                    + "' declares @SnapshotTtl on method '" + method.getSimpleName()
+                    + "' which has no matching backing field or safe public accessor.");
+            }
+        }
         return List.copyOf(ordered.values());
+    }
+
+    private static void markMatchingMethodsHandled(
+        String fieldName,
+        List<ExecutableElement> methods,
+        Set<ExecutableElement> handled
+    ) {
+        String cap = Character.toUpperCase(fieldName.charAt(0)) + fieldName.substring(1);
+        Set<String> names = Set.of("get" + cap, "is" + cap, fieldName);
+        for (ExecutableElement m : methods) {
+            if (names.contains(m.getSimpleName().toString())) {
+                handled.add(m);
+            }
+        }
     }
 
     private static ExecutableElement findGetter(
@@ -737,23 +881,24 @@ final class SnapshotDocumentModelResolver {
         return (direct != null && isCompatibleReturnType(direct.getReturnType(), fieldType)) ? direct : null;
     }
 
-    private static boolean hasUnsafeAnnotatedIdGetter(String fieldName, Set<String> unsafeMethods) {
+    private static boolean hasUnsafeAnnotatedGetter(String fieldName, Set<String> unsafeMethods) {
         String cap = Character.toUpperCase(fieldName.charAt(0)) + fieldName.substring(1);
         return unsafeMethods.contains("get" + cap)
             || unsafeMethods.contains("is" + cap)
             || unsafeMethods.contains(fieldName);
     }
 
-    private static boolean hasIncompatibleAnnotatedIdGetter(
+    private static boolean hasIncompatibleAnnotatedGetter(
         String fieldName,
         TypeMirror fieldType,
-        Map<String, ExecutableElement> getters
+        Map<String, ExecutableElement> getters,
+        String annotationFqcn
     ) {
         String cap = Character.toUpperCase(fieldName.charAt(0)) + fieldName.substring(1);
         for (String candidate : List.of("get" + cap, "is" + cap, fieldName)) {
             ExecutableElement method = getters.get(candidate);
             if (method != null
-                && hasAnnotation(method, SNAPSHOT_ID_ANNOTATION)
+                && hasAnnotation(method, annotationFqcn)
                 && !isCompatibleReturnType(method.getReturnType(), fieldType)) {
                 return true;
             }
@@ -809,7 +954,9 @@ final class SnapshotDocumentModelResolver {
 
     private record FieldMeta(
         boolean explicitId,
+        boolean explicitTtl,
         String fieldName,
+        String conflictingTtlName,
         Optional<String> codecClassName,
         Optional<TypeElement> codecType
     ) {
@@ -819,28 +966,44 @@ final class SnapshotDocumentModelResolver {
         boolean explicitId = hasAnnotation(primary, SNAPSHOT_ID_ANNOTATION)
             || (secondary != null && hasAnnotation(secondary, SNAPSHOT_ID_ANNOTATION));
 
+        Optional<AnnotationMirror> ttlAnn = findAnnotation(primary, SNAPSHOT_TTL_ANNOTATION);
+        if (ttlAnn.isEmpty() && secondary != null) {
+            ttlAnn = findAnnotation(secondary, SNAPSHOT_TTL_ANNOTATION);
+        }
+        boolean explicitTtl = ttlAnn.isPresent();
+        String ttlAnnName = ttlAnn.map(m -> readStringMember(m, "value").trim()).orElse("");
+
         Optional<AnnotationMirror> fieldAnn = findAnnotation(primary, SNAPSHOT_FIELD_ANNOTATION);
         if (fieldAnn.isEmpty() && secondary != null) {
             fieldAnn = findAnnotation(secondary, SNAPSHOT_FIELD_ANNOTATION);
         }
-        String name = "";
+        String fieldAnnName = "";
         Optional<TypeElement> codecType = Optional.empty();
         if (fieldAnn.isPresent()) {
-            name = readStringMember(fieldAnn.get(), "value");
+            fieldAnnName = readStringMember(fieldAnn.get(), "value").trim();
             codecType = readClassTypeElement(fieldAnn.get(), "codec")
                 .filter(el -> !"java.lang.Void".equals(el.getQualifiedName().toString())
                     && !"void".equals(el.getQualifiedName().toString()));
         }
-        if (name.isBlank()) {
+        String conflictingTtlName = "";
+        String resolvedName;
+        if (!fieldAnnName.isBlank() && !ttlAnnName.isBlank() && !fieldAnnName.equals(ttlAnnName)) {
+            resolvedName = fieldAnnName;
+            conflictingTtlName = ttlAnnName;
+        } else if (!fieldAnnName.isBlank()) {
+            resolvedName = fieldAnnName;
+        } else if (!ttlAnnName.isBlank()) {
+            resolvedName = ttlAnnName;
+        } else {
             Optional<AnnotationMirror> colAnn = findAnnotation(primary, SNAPSHOT_COLUMN_ANNOTATION);
             if (colAnn.isEmpty() && secondary != null) {
                 colAnn = findAnnotation(secondary, SNAPSHOT_COLUMN_ANNOTATION);
             }
-            if (colAnn.isPresent()) {
-                name = readStringMember(colAnn.get(), "value");
-            }
+            resolvedName = colAnn.map(m -> readStringMember(m, "value").trim()).orElse("");
         }
-        return new FieldMeta(explicitId, name, codecType.map(el -> el.getQualifiedName().toString()), codecType);
+        return new FieldMeta(
+            explicitId, explicitTtl, resolvedName, conflictingTtlName,
+            codecType.map(el -> el.getQualifiedName().toString()), codecType);
     }
 
     private static boolean hasPublicNoArgConstructor(TypeElement element) {

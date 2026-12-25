@@ -23,12 +23,12 @@ import javax.lang.model.util.Elements;
 import org.pipelineframework.processor.PipelineCompilationContext;
 
 /**
- * Determines which compile-time snapshot persistence adapter backends (SQL, document/MongoDB, or
- * both) are active for a compilation unit (ADR-0100, ADR-0104).
+ * Determines which compile-time snapshot persistence adapter backends (SQL, document/MongoDB/DynamoDB,
+ * or both) are active for a compilation unit (ADR-0100, ADR-0104, ADR-0105).
  *
  * <p>Resolution priority:</p>
  * <ol>
- *   <li>Explicit {@code -Apersistence.backend=sql|mongodb|document|all|none}</li>
+ *   <li>Explicit {@code -Apersistence.backend=sql|mongodb|dynamodb|document|all|none}</li>
  *   <li>Explicit {@code -Apersistence.provider.class=<fqcn|simpleName>}</li>
  *   <li>Auto-detection from built-in provider classes on the compile classpath</li>
  *   <li>Default to SQL when neither provider JAR is on the classpath (preserves ADR-0100 tests)</li>
@@ -45,6 +45,8 @@ final class PersistenceBackendSelector {
         "org.pipelineframework.plugin.persistence.provider.JdbcSqlPersistenceProvider";
     static final String MONGO_PROVIDER_FQCN =
         "org.pipelineframework.plugin.persistence.provider.MongoPersistenceProvider";
+    static final String DYNAMODB_PROVIDER_FQCN =
+        "org.pipelineframework.plugin.persistence.provider.DynamoDbPersistenceProvider";
 
     record Selection(boolean sqlEnabled, boolean documentEnabled) {
         static final Selection SQL = new Selection(true, false);
@@ -73,14 +75,14 @@ final class PersistenceBackendSelector {
             String normalized = explicitBackend.trim().toLowerCase(Locale.ROOT);
             return switch (normalized) {
                 case "sql" -> Selection.SQL;
-                case "mongodb", "mongo", "document" -> Selection.DOCUMENT;
+                case "mongodb", "mongo", "dynamodb", "dynamo", "document" -> Selection.DOCUMENT;
                 case "all", "both" -> Selection.ALL;
                 case "none" -> Selection.NONE;
                 default -> {
                     if (reportDiagnostics && ctx.getCompilerDiagnostics() != null) {
                         ctx.getCompilerDiagnostics().error(
                             "Unknown -A" + BACKEND_OPTION + "='" + explicitBackend
-                                + "'. Supported values are sql, mongodb, document, all, and none.");
+                                + "'. Supported values are sql, mongodb, dynamodb, document, all, and none.");
                     }
                     yield Selection.NONE;
                 }
@@ -90,7 +92,10 @@ final class PersistenceBackendSelector {
         String providerClass = options.get(PROVIDER_CLASS_OPTION);
         if (providerClass != null && !providerClass.isBlank()) {
             String trimmed = providerClass.trim();
-            if (MONGO_PROVIDER_FQCN.equals(trimmed) || "MongoPersistenceProvider".equals(trimmed)) {
+            if (MONGO_PROVIDER_FQCN.equals(trimmed)
+                || "MongoPersistenceProvider".equals(trimmed)
+                || DYNAMODB_PROVIDER_FQCN.equals(trimmed)
+                || "DynamoDbPersistenceProvider".equals(trimmed)) {
                 return Selection.DOCUMENT;
             }
             if (REACTIVE_SQL_PROVIDER_FQCN.equals(trimmed)
@@ -99,25 +104,26 @@ final class PersistenceBackendSelector {
                 || "JdbcSqlPersistenceProvider".equals(trimmed)) {
                 return Selection.SQL;
             }
-            // Custom third-party PersistenceProvider: do not force SQL or MongoDB schema constraints.
+            // Custom third-party PersistenceProvider: do not force SQL or document schema constraints.
             return Selection.NONE;
         }
 
         Elements elements = ctx.getProcessingEnv() != null ? ctx.getProcessingEnv().getElementUtils() : null;
         if (elements != null) {
-            boolean hasMongo = elements.getTypeElement(MONGO_PROVIDER_FQCN) != null;
+            boolean hasDocument = elements.getTypeElement(MONGO_PROVIDER_FQCN) != null
+                || elements.getTypeElement(DYNAMODB_PROVIDER_FQCN) != null;
             boolean hasSql = elements.getTypeElement(REACTIVE_SQL_PROVIDER_FQCN) != null
                 || elements.getTypeElement(JDBC_SQL_PROVIDER_FQCN) != null;
-            if (hasMongo && hasSql) {
+            if (hasDocument && hasSql) {
                 if (reportDiagnostics && ctx.getCompilerDiagnostics() != null) {
                     ctx.getCompilerDiagnostics().error(
-                        "Both SQL and MongoDB persistence providers are present on the compile classpath. "
-                            + "Set -A" + BACKEND_OPTION + "=sql|mongodb|all|none or -A"
+                        "Both SQL and document (MongoDB/DynamoDB) persistence providers are present on the compile classpath. "
+                            + "Set -A" + BACKEND_OPTION + "=sql|mongodb|dynamodb|document|all|none or -A"
                             + PROVIDER_CLASS_OPTION + "=<fqcn> explicitly.");
                 }
                 return Selection.NONE;
             }
-            if (hasMongo) {
+            if (hasDocument) {
                 return Selection.DOCUMENT;
             }
             if (hasSql) {
