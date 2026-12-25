@@ -27,6 +27,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import javax.lang.model.element.Modifier;
 import javax.lang.model.element.TypeElement;
 
@@ -146,10 +147,26 @@ final class SnapshotDocumentAdapterGenerator {
         }
         fieldsInit.add(")");
 
-        builder.addField(FieldSpec.builder(DOCUMENT_COLLECTION_SPEC, "COLLECTION_SPEC",
-                Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL)
-            .initializer("new $T($S, $L, $L)", DOCUMENT_COLLECTION_SPEC, doc.collectionName(), idsInit.build(), fieldsInit.build())
-            .build());
+        FieldSpec.Builder specField = FieldSpec.builder(DOCUMENT_COLLECTION_SPEC, "COLLECTION_SPEC",
+            Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL);
+        if (doc.ttlField().isPresent()) {
+            specField.initializer(
+                "new $T($S, $L, $L, $T.of($S))",
+                DOCUMENT_COLLECTION_SPEC,
+                doc.collectionName(),
+                idsInit.build(),
+                fieldsInit.build(),
+                Optional.class,
+                doc.ttlField().get());
+        } else {
+            specField.initializer(
+                "new $T($S, $L, $L)",
+                DOCUMENT_COLLECTION_SPEC,
+                doc.collectionName(),
+                idsInit.build(),
+                fieldsInit.build());
+        }
+        builder.addField(specField.build());
 
         // Collect deduplicated custom DocumentCodec fields across top-level and nested shapes
         Map<String, String> codecFields = new LinkedHashMap<>();
@@ -268,7 +285,11 @@ final class SnapshotDocumentAdapterGenerator {
                 continue;
             }
             String expr = "value." + field.accessorExpression();
-            emitPutField(bindFields, "sink", field.fieldName(), expr, field.shape(), codecFields, varCounter);
+            if (field.ttlField()) {
+                emitPutTtlField(bindFields, "sink", field.fieldName(), expr, field.shape(), varCounter);
+            } else {
+                emitPutField(bindFields, "sink", field.fieldName(), expr, field.shape(), codecFields, varCounter);
+            }
         }
         builder.addMethod(bindFields.build());
 
@@ -280,6 +301,50 @@ final class SnapshotDocumentAdapterGenerator {
             ctx.getCompilerDiagnostics().error(
                 "Failed to generate SnapshotDocumentAdapter for '" + targetClassName.canonicalName()
                     + "': " + e.getMessage());
+        }
+    }
+
+    private void emitPutTtlField(
+        MethodSpec.Builder method,
+        String sinkVar,
+        String fieldName,
+        String expr,
+        ValueShape shape,
+        int[] varCounter
+    ) {
+        if (shape instanceof OptionalShape opt && opt.elementShape() instanceof ScalarShape scalar) {
+            String optVar = "ttlOpt_" + (++varCounter[0]);
+            method.addStatement("var $L = $L", optVar, expr);
+            method.beginControlFlow("if ($L != null && $L.isPresent())", optVar, optVar);
+            switch (scalar.kind()) {
+                case INSTANT -> method.addStatement("$L.putTtlEpochSeconds($S, $L.get().getEpochSecond())",
+                    sinkVar, fieldName, optVar);
+                case OFFSET_DATE_TIME -> method.addStatement("$L.putTtlEpochSeconds($S, $L.get().toEpochSecond())",
+                    sinkVar, fieldName, optVar);
+                case LONG -> method.addStatement("$L.putTtlEpochSeconds($S, $L.get())",
+                    sinkVar, fieldName, optVar);
+                default -> throw new IllegalStateException("Unexpected @SnapshotTtl scalar kind: " + scalar.kind());
+            }
+            method.endControlFlow();
+            return;
+        }
+        if (shape instanceof ScalarShape scalar) {
+            switch (scalar.kind()) {
+                case INSTANT -> {
+                    String valVar = "ttl_" + (++varCounter[0]);
+                    method.addStatement("var $L = $L", valVar, expr);
+                    method.addStatement("$L.putTtlEpochSeconds($S, $L == null ? null : $L.getEpochSecond())",
+                        sinkVar, fieldName, valVar, valVar);
+                }
+                case OFFSET_DATE_TIME -> {
+                    String valVar = "ttl_" + (++varCounter[0]);
+                    method.addStatement("var $L = $L", valVar, expr);
+                    method.addStatement("$L.putTtlEpochSeconds($S, $L == null ? null : $L.toEpochSecond())",
+                        sinkVar, fieldName, valVar, valVar);
+                }
+                case LONG -> method.addStatement("$L.putTtlEpochSeconds($S, $L)", sinkVar, fieldName, expr);
+                default -> throw new IllegalStateException("Unexpected @SnapshotTtl scalar kind: " + scalar.kind());
+            }
         }
     }
 

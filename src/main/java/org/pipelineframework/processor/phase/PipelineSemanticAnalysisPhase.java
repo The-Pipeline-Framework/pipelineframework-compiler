@@ -379,6 +379,7 @@ public class PipelineSemanticAnalysisPhase implements PipelineCompilationPhase {
         var elementUtils = ctx.getProcessingEnv().getElementUtils();
         String resolvedClass = switch (trimmedClass) {
             case "MongoPersistenceProvider" -> PersistenceBackendSelector.MONGO_PROVIDER_FQCN;
+            case "DynamoDbPersistenceProvider" -> PersistenceBackendSelector.DYNAMODB_PROVIDER_FQCN;
             case "ReactiveSqlPersistenceProvider" -> PersistenceBackendSelector.REACTIVE_SQL_PROVIDER_FQCN;
             case "JdbcSqlPersistenceProvider" -> PersistenceBackendSelector.JDBC_SQL_PROVIDER_FQCN;
             default -> trimmedClass;
