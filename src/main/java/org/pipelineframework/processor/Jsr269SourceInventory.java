@@ -10,17 +10,29 @@ public record Jsr269SourceInventory(
     Set<? extends Element> pipelineStepElements,
     Set<? extends Element> pipelineOrchestratorElements,
     Set<? extends Element> pipelinePluginElements,
-    Set<? extends Element> rootElements
+    Set<? extends Element> rootElements,
+    Set<? extends Element> readQueryElements
 ) {
     public Jsr269SourceInventory {
         pipelineStepElements = snapshot(pipelineStepElements);
         pipelineOrchestratorElements = snapshot(pipelineOrchestratorElements);
         pipelinePluginElements = snapshot(pipelinePluginElements);
         rootElements = snapshot(rootElements);
+        readQueryElements = snapshot(readQueryElements);
+    }
+
+    /** Backwards-compatible constructor without read-query elements. */
+    public Jsr269SourceInventory(
+        Set<? extends Element> pipelineStepElements,
+        Set<? extends Element> pipelineOrchestratorElements,
+        Set<? extends Element> pipelinePluginElements,
+        Set<? extends Element> rootElements
+    ) {
+        this(pipelineStepElements, pipelineOrchestratorElements, pipelinePluginElements, rootElements, Set.of());
     }
 
     public static Jsr269SourceInventory empty() {
-        return new Jsr269SourceInventory(Set.of(), Set.of(), Set.of(), Set.of());
+        return new Jsr269SourceInventory(Set.of(), Set.of(), Set.of(), Set.of(), Set.of());
     }
 
     private static Set<? extends Element> snapshot(Set<? extends Element> elements) {
