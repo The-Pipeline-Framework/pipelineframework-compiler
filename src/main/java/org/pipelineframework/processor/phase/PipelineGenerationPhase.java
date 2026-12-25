@@ -26,6 +26,7 @@ import org.pipelineframework.processor.util.PipelineContractMetadataGenerator;
 import org.pipelineframework.processor.util.PipelineOrderMetadataGenerator;
 import org.pipelineframework.processor.util.PipelinePlatformMetadataGenerator;
 import org.pipelineframework.processor.util.PipelineTelemetryMetadataGenerator;
+import org.pipelineframework.processor.util.ReadQueryDescriptorGenerator;
 import org.pipelineframework.processor.util.RoleMetadataGenerator;
 
 /**
@@ -174,6 +175,7 @@ public class PipelineGenerationPhase implements PipelineCompilationPhase {
                 && !pipelineTemplate.httpPayloads().isEmpty()) {
                 new PipelineContractMetadataGenerator(ctx.getProcessingEnv()).writePipelineContract(ctx);
             }
+            writeReadQueriesDescriptor(ctx);
             return;
         }
 
@@ -361,6 +363,7 @@ public class PipelineGenerationPhase implements PipelineCompilationPhase {
             PipelineContractMetadataGenerator contractMetadataGenerator =
                 new PipelineContractMetadataGenerator(ctx.getProcessingEnv());
             contractMetadataGenerator.writePipelineContract(ctx);
+            writeReadQueriesDescriptor(ctx);
             if (ctx.getProcessingEnv() != null) {
                 ConnectorBindingMetadataGenerator connectorBindingMetadataGenerator =
                     new ConnectorBindingMetadataGenerator(ctx.getProcessingEnv());
@@ -395,6 +398,20 @@ public class PipelineGenerationPhase implements PipelineCompilationPhase {
         } catch (IOException e) {
             ctx.getCompilerDiagnostics().warning(
                 "Failed to write step definitions: " + e.getMessage());
+        }
+    }
+
+    private void writeReadQueriesDescriptor(PipelineCompilationContext ctx) {
+        if (ctx == null || ctx.getProcessingEnv() == null
+            || ctx.getSourceInventory() == null
+            || ctx.getSourceInventory().readQueryElements().isEmpty()) {
+            return;
+        }
+        try {
+            new ReadQueryDescriptorGenerator(ctx.getProcessingEnv()).writeReadQueries(ctx);
+        } catch (IOException e) {
+            ctx.getCompilerDiagnostics().error(
+                "Failed to write read-queries descriptor: " + e.getMessage());
         }
     }
 

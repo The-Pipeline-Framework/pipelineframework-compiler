@@ -56,6 +56,22 @@ public class PipelineCompilationContext {
         org.pipelineframework.config.source.SourceSpanIndex.empty();
     @Setter
     private Optional<Path> classOutputRoot = Optional.empty();
+    @Setter
+    private boolean allowDeferredReadQueries;
+    @Getter(AccessLevel.NONE)
+    private Set<String> deferredReadQueryOwners = Set.of();
+
+    /** Returns the enclosing type qualified names whose {@code @ReadQuery} validation was deferred. */
+    public Set<String> getDeferredReadQueryOwners() {
+        return deferredReadQueryOwners;
+    }
+
+    /** Records enclosing type qualified names whose {@code @ReadQuery} validation is deferred to a later round. */
+    public void setDeferredReadQueryOwners(Set<String> owners) {
+        this.deferredReadQueryOwners = owners == null || owners.isEmpty()
+            ? Set.of()
+            : java.util.Collections.unmodifiableSet(new java.util.LinkedHashSet<>(owners));
+    }
 
     /** True when the compiler emitted a semantic error, including non-throwing phases. */
     public boolean hasCompilationErrors() { return compilationErrors; }

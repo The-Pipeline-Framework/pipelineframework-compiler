@@ -30,6 +30,7 @@ import org.mockito.ArgumentCaptor;
 import org.pipelineframework.annotation.PipelineOrchestrator;
 import org.pipelineframework.annotation.PipelinePlugin;
 import org.pipelineframework.annotation.PipelineStep;
+import org.pipelineframework.annotation.ReadQuery;
 
 class PipelineStepProcessorHostTest {
 
@@ -109,6 +110,26 @@ class PipelineStepProcessorHostTest {
         assertEquals(Set.of(orchestrator), context.getValue().getSourceInventory().pipelineOrchestratorElements());
         assertEquals(Set.of(plugin), context.getValue().getSourceInventory().pipelinePluginElements());
         assertEquals(Set.of(root), context.getValue().getSourceInventory().rootElements());
+        assertEquals(Set.of(), context.getValue().getSourceInventory().readQueryElements());
+    }
+
+    @Test
+    void processorTriggersCompilationAndCapturesReadQueryElementsWithoutYaml() throws Exception {
+        PipelineCompilationPhase phase = mock(PipelineCompilationPhase.class);
+        PipelineStepProcessor processor = new PipelineStepProcessor(new PipelineCompiler(java.util.List.of(phase)));
+        ProcessingEnvironment processingEnv = mock(ProcessingEnvironment.class);
+        when(processingEnv.getOptions()).thenReturn(Map.of());
+        when(processingEnv.getMessager()).thenReturn(mock(Messager.class));
+        RoundEnvironment round = emptyRound();
+        Element readQuery = mock(Element.class);
+        doReturn(Set.of(readQuery)).when(round).getElementsAnnotatedWith(ReadQuery.class);
+        processor.init(processingEnv);
+
+        processor.process(Set.<TypeElement>of(), round);
+
+        ArgumentCaptor<PipelineCompilationContext> context = ArgumentCaptor.forClass(PipelineCompilationContext.class);
+        verify(phase, times(1)).execute(context.capture());
+        assertEquals(Set.of(readQuery), context.getValue().getSourceInventory().readQueryElements());
     }
 
     @Test
