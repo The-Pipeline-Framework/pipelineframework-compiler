@@ -202,11 +202,9 @@ final class SnapshotDocumentModelResolver {
                 ? prop.explicitId()
                 : ("id".equals(prop.propertyName()) || "_id".equals(prop.propertyName()));
             boolean isTtl = prop.explicitTtl();
-            if (!prop.conflictingTtlName().isBlank()) {
-                errors.add("Conflicting document field names on '" + targetType.getQualifiedName()
-                    + "." + prop.propertyName() + "': @SnapshotField specifies '"
-                    + prop.fieldNameOverride().trim() + "' while @SnapshotTtl specifies '"
-                    + prop.conflictingTtlName().trim() + "'.");
+            if (!prop.annotationConflictError().isBlank()) {
+                errors.add(prop.annotationConflictError() + " on '" + targetType.getQualifiedName()
+                    + "." + prop.propertyName() + "'.");
                 continue;
             }
             String fieldName = prop.fieldNameOverride().isBlank()
@@ -646,7 +644,7 @@ final class SnapshotDocumentModelResolver {
         boolean explicitId,
         boolean explicitTtl,
         String fieldNameOverride,
-        String conflictingTtlName,
+        String annotationConflictError,
         Optional<String> codecClassName,
         Optional<TypeElement> codecType
     ) {
@@ -672,7 +670,12 @@ final class SnapshotDocumentModelResolver {
             if (component.getAccessor() != null) {
                 componentAccessors.add(component.getAccessor());
             }
-            FieldMeta meta = readFieldMeta(component, component.getAccessor());
+            List<Element> sources = new ArrayList<>();
+            sources.add(component);
+            if (component.getAccessor() != null) {
+                sources.add(component.getAccessor());
+            }
+            FieldMeta meta = readFieldMeta(sources);
             result.add(new CandidateProperty(
                 name,
                 name + "()",
@@ -680,7 +683,7 @@ final class SnapshotDocumentModelResolver {
                 meta.explicitId(),
                 meta.explicitTtl(),
                 meta.fieldName(),
-                meta.conflictingTtlName(),
+                meta.annotationConflictError(),
                 meta.codecClassName(),
                 meta.codecType()));
         }
@@ -717,6 +720,7 @@ final class SnapshotDocumentModelResolver {
         }
 
         Map<String, ExecutableElement> getters = new LinkedHashMap<>();
+        Map<String, List<ExecutableElement>> getterChainsByName = new LinkedHashMap<>();
         Set<String> unsafeAnnotatedIdMethods = new HashSet<>();
         Set<String> unsafeAnnotatedTtlMethods = new HashSet<>();
         List<ExecutableElement> allAnnotatedTtlMethods = new ArrayList<>();
@@ -747,6 +751,7 @@ final class SnapshotDocumentModelResolver {
                 }
                 if (!hasCheckedExceptions(method.getThrownTypes())) {
                     getters.put(methodName, method);
+                    getterChainsByName.computeIfAbsent(methodName, ignored -> new ArrayList<>()).add(method);
                     unsafeAnnotatedIdMethods.remove(methodName);
                 } else {
                     if (hasAnnotation(method, SNAPSHOT_ID_ANNOTATION)) {
@@ -807,9 +812,19 @@ final class SnapshotDocumentModelResolver {
                     continue;
                 }
                 String accessor;
+                List<Element> metaSources = new ArrayList<>();
+                metaSources.add(field);
                 if (getter != null) {
-                    accessor = getter.getSimpleName().toString() + "()";
-                    handledTtlMethods.add(getter);
+                    String getterName = getter.getSimpleName().toString();
+                    accessor = getterName + "()";
+                    List<ExecutableElement> chain = getterChainsByName.getOrDefault(getterName, List.of(getter));
+                    // Walk from subclass override down to superclass declarations so inherited
+                    // @SnapshotTtl/@SnapshotId/@SnapshotField annotations survive overrides cleanly.
+                    for (int i = chain.size() - 1; i >= 0; i--) {
+                        ExecutableElement candidate = chain.get(i);
+                        metaSources.add(candidate);
+                        handledTtlMethods.add(candidate);
+                    }
                 } else if (mods.contains(Modifier.PUBLIC)) {
                     accessor = name;
                 } else {
@@ -823,7 +838,7 @@ final class SnapshotDocumentModelResolver {
                     }
                     continue;
                 }
-                FieldMeta meta = readFieldMeta(field, getter);
+                FieldMeta meta = readFieldMeta(metaSources);
                 ordered.put(name, new CandidateProperty(
                     name,
                     accessor,
@@ -831,7 +846,7 @@ final class SnapshotDocumentModelResolver {
                     meta.explicitId(),
                     meta.explicitTtl(),
                     meta.fieldName(),
-                    meta.conflictingTtlName(),
+                    meta.annotationConflictError(),
                     meta.codecClassName(),
                     meta.codecType()));
             }
@@ -956,53 +971,77 @@ final class SnapshotDocumentModelResolver {
         boolean explicitId,
         boolean explicitTtl,
         String fieldName,
-        String conflictingTtlName,
+        String annotationConflictError,
         Optional<String> codecClassName,
         Optional<TypeElement> codecType
     ) {
     }
 
-    private FieldMeta readFieldMeta(Element primary, Element secondary) {
-        boolean explicitId = hasAnnotation(primary, SNAPSHOT_ID_ANNOTATION)
-            || (secondary != null && hasAnnotation(secondary, SNAPSHOT_ID_ANNOTATION));
-
-        Optional<AnnotationMirror> ttlAnn = findAnnotation(primary, SNAPSHOT_TTL_ANNOTATION);
-        if (ttlAnn.isEmpty() && secondary != null) {
-            ttlAnn = findAnnotation(secondary, SNAPSHOT_TTL_ANNOTATION);
-        }
-        boolean explicitTtl = ttlAnn.isPresent();
-        String ttlAnnName = ttlAnn.map(m -> readStringMember(m, "value").trim()).orElse("");
-
-        Optional<AnnotationMirror> fieldAnn = findAnnotation(primary, SNAPSHOT_FIELD_ANNOTATION);
-        if (fieldAnn.isEmpty() && secondary != null) {
-            fieldAnn = findAnnotation(secondary, SNAPSHOT_FIELD_ANNOTATION);
-        }
+    private FieldMeta readFieldMeta(List<Element> sources) {
+        boolean explicitId = false;
+        boolean explicitTtl = false;
+        String ttlAnnName = "";
         String fieldAnnName = "";
+        String colAnnName = "";
+        String conflictError = "";
         Optional<TypeElement> codecType = Optional.empty();
-        if (fieldAnn.isPresent()) {
-            fieldAnnName = readStringMember(fieldAnn.get(), "value").trim();
-            codecType = readClassTypeElement(fieldAnn.get(), "codec")
-                .filter(el -> !"java.lang.Void".equals(el.getQualifiedName().toString())
-                    && !"void".equals(el.getQualifiedName().toString()));
+
+        for (Element source : sources) {
+            if (source == null) {
+                continue;
+            }
+            if (hasAnnotation(source, SNAPSHOT_ID_ANNOTATION)) {
+                explicitId = true;
+            }
+            Optional<AnnotationMirror> ttlAnn = findAnnotation(source, SNAPSHOT_TTL_ANNOTATION);
+            if (ttlAnn.isPresent()) {
+                explicitTtl = true;
+                String candidate = readStringMember(ttlAnn.get(), "value").trim();
+                if (!candidate.isBlank()) {
+                    if (ttlAnnName.isBlank()) {
+                        ttlAnnName = candidate;
+                    } else if (!ttlAnnName.equals(candidate) && conflictError.isBlank()) {
+                        conflictError = "Conflicting @SnapshotTtl names ('" + ttlAnnName
+                            + "' vs '" + candidate + "')";
+                    }
+                }
+            }
+            Optional<AnnotationMirror> fieldAnn = findAnnotation(source, SNAPSHOT_FIELD_ANNOTATION);
+            if (fieldAnn.isPresent()) {
+                String candidate = readStringMember(fieldAnn.get(), "value").trim();
+                if (fieldAnnName.isBlank() && !candidate.isBlank()) {
+                    fieldAnnName = candidate;
+                }
+                if (codecType.isEmpty()) {
+                    codecType = readClassTypeElement(fieldAnn.get(), "codec")
+                        .filter(el -> !"java.lang.Void".equals(el.getQualifiedName().toString())
+                            && !"void".equals(el.getQualifiedName().toString()));
+                }
+            }
+            Optional<AnnotationMirror> colAnn = findAnnotation(source, SNAPSHOT_COLUMN_ANNOTATION);
+            if (colAnn.isPresent() && colAnnName.isBlank()) {
+                colAnnName = readStringMember(colAnn.get(), "value").trim();
+            }
         }
-        String conflictingTtlName = "";
+
+        if (conflictError.isBlank()
+            && !fieldAnnName.isBlank()
+            && !ttlAnnName.isBlank()
+            && !fieldAnnName.equals(ttlAnnName)) {
+            conflictError = "Conflicting document field names: @SnapshotField specifies '"
+                + fieldAnnName + "' while @SnapshotTtl specifies '" + ttlAnnName + "'";
+        }
+
         String resolvedName;
-        if (!fieldAnnName.isBlank() && !ttlAnnName.isBlank() && !fieldAnnName.equals(ttlAnnName)) {
-            resolvedName = fieldAnnName;
-            conflictingTtlName = ttlAnnName;
-        } else if (!fieldAnnName.isBlank()) {
+        if (!fieldAnnName.isBlank()) {
             resolvedName = fieldAnnName;
         } else if (!ttlAnnName.isBlank()) {
             resolvedName = ttlAnnName;
         } else {
-            Optional<AnnotationMirror> colAnn = findAnnotation(primary, SNAPSHOT_COLUMN_ANNOTATION);
-            if (colAnn.isEmpty() && secondary != null) {
-                colAnn = findAnnotation(secondary, SNAPSHOT_COLUMN_ANNOTATION);
-            }
-            resolvedName = colAnn.map(m -> readStringMember(m, "value").trim()).orElse("");
+            resolvedName = colAnnName;
         }
         return new FieldMeta(
-            explicitId, explicitTtl, resolvedName, conflictingTtlName,
+            explicitId, explicitTtl, resolvedName, conflictError,
             codecType.map(el -> el.getQualifiedName().toString()), codecType);
     }
 
