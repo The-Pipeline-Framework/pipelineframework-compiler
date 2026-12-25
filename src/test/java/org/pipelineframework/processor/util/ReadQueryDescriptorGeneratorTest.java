@@ -592,6 +592,16 @@ class ReadQueryDescriptorGeneratorTest {
                 @GET @ReadQuery("foo-bar") public String q(Body body) { return null; }
             }
             """);
+        negativeCases.put("post-with-body-and-query-param", """
+            package com.example.neg;
+            import jakarta.ws.rs.*;
+            import org.pipelineframework.annotation.ReadQuery;
+            @Path("/app/queries/foo-bar")
+            public class R {
+                public record Body(String a) {}
+                @POST @ReadQuery("foo-bar") public String q(Body body, @QueryParam("page") int page) { return null; }
+            }
+            """);
         negativeCases.put("get-with-nested-query-param", """
             package com.example.neg;
             import jakarta.ws.rs.*;

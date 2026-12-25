@@ -364,6 +364,10 @@ public final class ReadQueryDescriptorGenerator {
             if ("GET".equals(httpMethod) && !bodyParams.isEmpty()) {
                 errors.addHard(methodLabel + ": GET @ReadQuery method must not declare a request body parameter");
             }
+            if ("POST".equals(httpMethod) && !bodyParams.isEmpty() && !queryParams.isEmpty()) {
+                errors.addHard(methodLabel
+                    + ": POST @ReadQuery method must not combine a request body parameter with @QueryParam parameters");
+            }
             if (inputOverride != null) {
                 inputSchema = deriver.deriveRootSchema(inputOverride, true, errors, methodLabel + " input");
                 if (inputSchema != null && "GET".equals(httpMethod)) {
