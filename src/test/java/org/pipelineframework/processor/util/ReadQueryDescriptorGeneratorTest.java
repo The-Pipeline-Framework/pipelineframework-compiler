@@ -788,6 +788,175 @@ class ReadQueryDescriptorGeneratorTest {
         assertFalse(Files.exists(res.classOutput().resolve(PipelineReadQueriesDescriptor.RESOURCE_PATH)));
     }
 
+    @Test
+    void handlesNullableEnumsPojoVisibilityJsonPropertyAccessAndExpandingRecursiveGenerics() throws Exception {
+        String source = """
+            package com.example.read;
+
+            import com.fasterxml.jackson.annotation.JsonProperty;
+            import jakarta.validation.constraints.NotNull;
+            import jakarta.ws.rs.POST;
+            import jakarta.ws.rs.Path;
+            import org.pipelineframework.annotation.ReadQuery;
+
+            @Path("/app/queries")
+            public class HardeningResource {
+
+                public enum Status { OPEN, CLOSED }
+
+                public static class PojoFilter {
+                    private int internalCounter;
+                    private String visibleViaGetter;
+                    public String publicField;
+                    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+                    @NotNull
+                    public String serverOnlyOnInput;
+
+                    public String getVisibleViaGetter() {
+                        return visibleViaGetter;
+                    }
+                }
+
+                public record HardenedOutput(
+                    Status optionalStatus,
+                    @NotNull Status requiredStatus,
+                    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY) @NotNull String writeOnlySecret,
+                    @JsonProperty(access = JsonProperty.Access.READ_ONLY) @NotNull String readOnlyValue
+                ) {}
+
+                @POST
+                @Path("/hardened-query")
+                @ReadQuery("hardened-query")
+                public HardenedOutput run(PojoFilter filter) {
+                    return null;
+                }
+            }
+            """;
+
+        CompilationResult ok = compile("hardened-ok", Map.of("com/example/read/HardeningResource.java", source));
+        assertTrue(ok.success(), ok.diagnosticsSummary());
+        PipelineReadQueriesDescriptor descriptor = parseDescriptor(ok);
+        PipelineReadQueryDescriptor query = descriptor.queries().getFirst();
+
+        @SuppressWarnings("unchecked")
+        Map<String, Map<String, Object>> inProps =
+            (Map<String, Map<String, Object>>) query.inputSchema().get("properties");
+        assertFalse(inProps.containsKey("internalCounter"), "Private field without getter must be excluded");
+        assertFalse(inProps.containsKey("serverOnlyOnInput"), "READ_ONLY property must be excluded from input");
+        assertTrue(inProps.containsKey("visibleViaGetter"));
+        assertTrue(inProps.containsKey("publicField"));
+        assertFalse(query.inputSchema().containsKey("required"));
+
+        @SuppressWarnings("unchecked")
+        Map<String, Map<String, Object>> outProps =
+            (Map<String, Map<String, Object>>) query.outputSchema().get("properties");
+        assertFalse(outProps.containsKey("writeOnlySecret"), "WRITE_ONLY property must be excluded from output");
+        assertTrue(outProps.containsKey("readOnlyValue"));
+        assertEquals(List.of("readOnlyValue", "requiredStatus"), query.outputSchema().get("required"));
+        assertEquals(List.of("OPEN", "CLOSED"), outProps.get("requiredStatus").get("enum"));
+        assertEquals("string", outProps.get("requiredStatus").get("type"));
+        List<Object> expectedNullableEnum = new ArrayList<>();
+        expectedNullableEnum.add("OPEN");
+        expectedNullableEnum.add("CLOSED");
+        expectedNullableEnum.add(null);
+        assertEquals(expectedNullableEnum, outProps.get("optionalStatus").get("enum"));
+        assertEquals(List.of("string", "null"), outProps.get("optionalStatus").get("type"));
+
+        // Expanding recursive generic type must fail cleanly with a diagnostic instead of StackOverflowError.
+        String expandingRecursiveSource = """
+            package com.example.read;
+
+            import java.util.List;
+            import jakarta.ws.rs.GET;
+            import jakarta.ws.rs.Path;
+            import org.pipelineframework.annotation.ReadQuery;
+
+            @Path("/app/queries/expanding-node")
+            public class ExpandingRecursiveResource {
+                public record Node<T>(Node<List<T>> child) {}
+
+                @GET
+                @ReadQuery("expanding-node")
+                public Node<String> load() {
+                    return null;
+                }
+            }
+            """;
+        CompilationResult expanding = compile(
+            "expanding-recursive",
+            Map.of("com/example/read/ExpandingRecursiveResource.java", expandingRecursiveSource));
+        assertFalse(expanding.success(), "Expanding recursive generic type must fail cleanly");
+        assertTrue(expanding.diagnosticsSummary().contains("maximum schema nesting depth"),
+            expanding.diagnosticsSummary());
+        assertFalse(Files.exists(expanding.classOutput().resolve(PipelineReadQueriesDescriptor.RESOURCE_PATH)));
+    }
+
+    @Test
+    void mergesAuthoredAndLaterRoundGeneratedReadQueryEndpointsIntoSingleDescriptor() throws Exception {
+        String authoredSource = """
+            package com.example.read;
+
+            import jakarta.ws.rs.GET;
+            import jakarta.ws.rs.Path;
+            import org.pipelineframework.annotation.ReadQuery;
+
+            @Path("/app/queries/authored-query")
+            public class AuthoredQueryResource {
+                @GET
+                @ReadQuery("authored-query")
+                public String authored() {
+                    return "ok";
+                }
+            }
+            """;
+
+        CompilationResult res = compile(
+            "multi-round-endpoints",
+            Map.of("com/example/read/AuthoredQueryResource.java", authoredSource),
+            List.of(new PipelineStepProcessor(), new RoundOneReadQueryEndpointGeneratorProcessor()));
+        assertTrue(res.success(), res.diagnosticsSummary());
+        PipelineReadQueriesDescriptor descriptor = parseDescriptor(res);
+        assertEquals(
+            List.of("authored-query", "generated-endpoint-query"),
+            descriptor.queries().stream().map(PipelineReadQueryDescriptor::queryId).toList());
+    }
+
+    @SupportedAnnotationTypes("*")
+    @SupportedSourceVersion(SourceVersion.RELEASE_21)
+    private static final class RoundOneReadQueryEndpointGeneratorProcessor extends AbstractProcessor {
+        private boolean generated;
+
+        @Override
+        public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment roundEnv) {
+            if (generated || roundEnv.processingOver()) {
+                return false;
+            }
+            generated = true;
+            try (var writer = processingEnv.getFiler()
+                .createSourceFile("com.example.generated.GeneratedReadQueryResource").openWriter()) {
+                writer.write("""
+                    package com.example.generated;
+
+                    import jakarta.ws.rs.GET;
+                    import jakarta.ws.rs.Path;
+                    import org.pipelineframework.annotation.ReadQuery;
+
+                    @Path("/app/queries/generated-endpoint-query")
+                    public class GeneratedReadQueryResource {
+                        @GET
+                        @ReadQuery("generated-endpoint-query")
+                        public String generated() {
+                            return "ok";
+                        }
+                    }
+                    """);
+            } catch (IOException e) {
+                throw new RuntimeException(e);
+            }
+            return false;
+        }
+    }
+
     @SupportedAnnotationTypes("*")
     @SupportedSourceVersion(SourceVersion.RELEASE_21)
     private static final class RoundOneRecordGeneratorProcessor extends AbstractProcessor {

@@ -52,6 +52,7 @@ final class ReadQuerySchemaDeriver {
     private static final String JSON_IGNORE = "com.fasterxml.jackson.annotation.JsonIgnore";
     private static final String JAXRS_RESPONSE = "jakarta.ws.rs.core.Response";
     private static final String JAXRS_DEFAULT_VALUE = "jakarta.ws.rs.DefaultValue";
+    private static final int MAX_DERIVATION_DEPTH = 32;
 
     private static final Set<String> NON_NULL_ANNOTATIONS = Set.of(
         "jakarta.validation.constraints.NotNull",
@@ -158,7 +159,7 @@ final class ReadQuerySchemaDeriver {
             errors.addUnresolved(contextLabel + ": unresolvable error type '" + describeType(type) + "'");
             return null;
         }
-        DerivationState state = new DerivationState(errors, contextLabel);
+        DerivationState state = new DerivationState(errors, contextLabel, requireObject);
         if (requireObject && !isConcreteObjectType(type)) {
             errors.addHard(contextLabel + ": expected a concrete object/record type but found '" + describeType(type) + "'");
             return null;
@@ -188,7 +189,7 @@ final class ReadQuerySchemaDeriver {
         }
         Map<String, Object> properties = new TreeMap<>();
         Set<String> required = new TreeSet<>();
-        DerivationState state = new DerivationState(errors, contextLabel);
+        DerivationState state = new DerivationState(errors, contextLabel, true);
 
         for (QueryParamBinding binding : queryParams) {
             VariableElement param = binding.parameter();
@@ -521,49 +522,65 @@ final class ReadQuerySchemaDeriver {
             state.recursiveKeys.add(typeKey);
             return refSchema(defName);
         }
+        if (state.depth >= MAX_DERIVATION_DEPTH) {
+            state.errors.addHard(state.contextLabel + ": type '" + typeKey
+                + "' exceeds maximum schema nesting depth (" + MAX_DERIVATION_DEPTH
+                + "); expanding recursive generic types are not supported");
+            return null;
+        }
 
         state.activeTypes.add(typeKey);
+        state.depth++;
         Map<String, Object> properties = new TreeMap<>();
         Set<String> required = new TreeSet<>();
-        List<PropertySpec> specs = extractProperties(declared, typeElement, state.errors, state.contextLabel);
-        for (PropertySpec spec : specs) {
-            if (isJsonIgnored(spec.annotations())) {
-                continue;
-            }
-            String jsonName = resolveJsonPropertyName(spec.annotations(), spec.defaultName());
-            boolean jsonRequired = isJsonPropertyRequired(spec.annotations());
-            boolean hasNonNull = hasAnyAnnotation(spec.annotations(), NON_NULL_ANNOTATIONS);
-
-            TypeMirror propType = spec.type();
-            boolean isOptionalWrapper = isOptionalType(propType);
-            boolean isPrimitive = propType.getKind().isPrimitive();
-
-            TypeMirror effectiveType = propType;
-            if (isOptionalWrapper) {
-                effectiveType = unwrapOptional(propType, state.errors, state.contextLabel + "." + jsonName);
-                if (effectiveType == null) {
+        try {
+            List<PropertySpec> specs = extractProperties(declared, typeElement, state.errors, state.contextLabel);
+            for (PropertySpec spec : specs) {
+                if (isJsonIgnored(spec.annotations())) {
                     continue;
                 }
-            }
+                String access = resolveJsonPropertyAccess(spec.annotations());
+                if ((state.input && "READ_ONLY".equals(access))
+                    || (!state.input && "WRITE_ONLY".equals(access))) {
+                    continue;
+                }
+                String jsonName = resolveJsonPropertyName(spec.annotations(), spec.defaultName());
+                boolean jsonRequired = isJsonPropertyRequired(spec.annotations());
+                boolean hasNonNull = hasAnyAnnotation(spec.annotations(), NON_NULL_ANNOTATIONS);
 
-            Map<String, Object> propSchema = deriveType(effectiveType, state);
-            if (propSchema == null) {
-                continue;
-            }
-            propSchema = new TreeMap<>(propSchema);
-            applyValidationConstraints(propSchema, spec.annotations());
+                TypeMirror propType = spec.type();
+                boolean isOptionalWrapper = isOptionalType(propType);
+                boolean isPrimitive = propType.getKind().isPrimitive();
 
-            boolean isRequired = !isOptionalWrapper && (isPrimitive || hasNonNull || jsonRequired);
-            boolean isNullable = isOptionalWrapper || (!isPrimitive && !hasNonNull && !jsonRequired);
-            if (isNullable) {
-                propSchema = makeNullable(propSchema);
+                TypeMirror effectiveType = propType;
+                if (isOptionalWrapper) {
+                    effectiveType = unwrapOptional(propType, state.errors, state.contextLabel + "." + jsonName);
+                    if (effectiveType == null) {
+                        continue;
+                    }
+                }
+
+                Map<String, Object> propSchema = deriveType(effectiveType, state);
+                if (propSchema == null) {
+                    continue;
+                }
+                propSchema = new TreeMap<>(propSchema);
+                applyValidationConstraints(propSchema, spec.annotations());
+
+                boolean isRequired = !isOptionalWrapper && (isPrimitive || hasNonNull || jsonRequired);
+                boolean isNullable = isOptionalWrapper || (!isPrimitive && !hasNonNull && !jsonRequired);
+                if (isNullable) {
+                    propSchema = makeNullable(propSchema);
+                }
+                if (isRequired) {
+                    required.add(jsonName);
+                }
+                properties.put(jsonName, canonicalCopyMap(propSchema));
             }
-            if (isRequired) {
-                required.add(jsonName);
-            }
-            properties.put(jsonName, canonicalCopyMap(propSchema));
+        } finally {
+            state.depth--;
+            state.activeTypes.remove(typeKey);
         }
-        state.activeTypes.remove(typeKey);
 
         Map<String, Object> objSchema = new TreeMap<>();
         objSchema.put("additionalProperties", false);
@@ -662,6 +679,12 @@ final class ReadQuerySchemaDeriver {
                     TypeMirror resolvedType = resolveFieldType(declared, field);
                     List<AnnotationMirror> annotations = new ArrayList<>(collectAnnotations(field, field.asType()));
                     ExecutableElement getter = getters.remove(name);
+                    boolean isVisible = field.getModifiers().contains(Modifier.PUBLIC)
+                        || getter != null
+                        || hasAnnotation(annotations, JSON_PROPERTY);
+                    if (!isVisible) {
+                        continue;
+                    }
                     if (getter != null) {
                         annotations.addAll(collectAnnotations(getter, getter.getReturnType()));
                     }
@@ -969,6 +992,12 @@ final class ReadQuerySchemaDeriver {
             expanded.add("null");
             copy.put("type", Collections.unmodifiableList(expanded));
         }
+        if (copy.get("enum") instanceof List<?> enumValues && !enumValues.contains(null)) {
+            List<Object> expandedEnum = new ArrayList<>(enumValues.size() + 1);
+            expandedEnum.addAll(enumValues);
+            expandedEnum.add(null);
+            copy.put("enum", Collections.unmodifiableList(expandedEnum));
+        }
         return copy;
     }
 
@@ -1105,6 +1134,18 @@ final class ReadQuerySchemaDeriver {
             }
         }
         return false;
+    }
+
+    private static String resolveJsonPropertyAccess(List<AnnotationMirror> annotations) {
+        for (AnnotationMirror mirror : annotations) {
+            if (JSON_PROPERTY.equals(annotationFqn(mirror))) {
+                AnnotationValue value = findAttribute(mirror, "access");
+                if (value != null && value.getValue() instanceof VariableElement enumConst) {
+                    return enumConst.getSimpleName().toString();
+                }
+            }
+        }
+        return "AUTO";
     }
 
     static String annotationFqn(AnnotationMirror mirror) {
@@ -1279,15 +1320,18 @@ final class ReadQuerySchemaDeriver {
     private static final class DerivationState {
         final ErrorCollector errors;
         final String contextLabel;
+        final boolean input;
         final Set<String> activeTypes = new LinkedHashSet<>();
         final Set<String> recursiveKeys = new LinkedHashSet<>();
         final Map<String, Map<String, Object>> hoistedDefs = new TreeMap<>();
         final Map<String, String> keyToDefName = new LinkedHashMap<>();
         final Map<String, String> defNameToKey = new LinkedHashMap<>();
+        int depth;
 
-        DerivationState(ErrorCollector errors, String contextLabel) {
+        DerivationState(ErrorCollector errors, String contextLabel, boolean input) {
             this.errors = errors;
             this.contextLabel = contextLabel;
+            this.input = input;
         }
 
         String defNameFor(String typeKey, TypeElement typeElement) {

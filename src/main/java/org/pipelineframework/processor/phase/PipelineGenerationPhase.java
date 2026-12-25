@@ -403,6 +403,7 @@ public class PipelineGenerationPhase implements PipelineCompilationPhase {
 
     private void writeReadQueriesDescriptor(PipelineCompilationContext ctx) {
         if (ctx == null || ctx.getProcessingEnv() == null
+            || ctx.isDeferReadQueriesToFinalRound()
             || ctx.getSourceInventory() == null
             || ctx.getSourceInventory().readQueryElements().isEmpty()) {
             return;

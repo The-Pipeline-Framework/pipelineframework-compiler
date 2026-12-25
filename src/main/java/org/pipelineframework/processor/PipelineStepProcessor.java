@@ -68,6 +68,7 @@ public class PipelineStepProcessor extends AbstractProcessingTool {
     private final PipelineCompiler compiler;
     private boolean compilationExecuted;
     private final java.util.Set<String> pendingReadQueryOwners = new java.util.LinkedHashSet<>();
+    private final java.util.Set<Element> pendingDetachedReadQueries = new java.util.LinkedHashSet<>();
     private java.util.Optional<org.pipelineframework.processor.census.BuildCensusObservation> pendingCensus = java.util.Optional.empty();
 
     private static final class CensusReporterHolder {
@@ -89,15 +90,17 @@ public class PipelineStepProcessor extends AbstractProcessingTool {
         super.init(processingEnv);
         compilationExecuted = false;
         pendingReadQueryOwners.clear();
+        pendingDetachedReadQueries.clear();
         pendingCensus = java.util.Optional.empty();
     }
 
     @Override
     public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment roundEnv) {
         if (compilationExecuted) {
-            boolean readQueryRetryFailed = processPendingReadQueries(roundEnv);
+            collectReadQueryElements(roundEnv.getElementsAnnotatedWith(ReadQuery.class));
             if (roundEnv.processingOver()) {
-                if (!readQueryRetryFailed && !roundEnv.errorRaised()) {
+                boolean readQueryFailed = !roundEnv.errorRaised() && emitCollectedReadQueries(roundEnv);
+                if (!readQueryFailed && !roundEnv.errorRaised()) {
                     try {
                         pendingCensus.ifPresent(candidate ->
                             CensusReporterHolder.INSTANCE.submit(candidate.host(), candidate.summary()));
@@ -138,6 +141,8 @@ public class PipelineStepProcessor extends AbstractProcessingTool {
         );
         context.setRepresentationProviderClassLoader(getClass().getClassLoader());
         context.setAllowDeferredReadQueries(!roundEnv.processingOver());
+        context.setDeferReadQueriesToFinalRound(!roundEnv.processingOver());
+        collectReadQueryElements(readQueryElements);
         try {
             compiler.compile(context);
         } catch (PipelineCompilationException failure) {
@@ -146,18 +151,26 @@ public class PipelineStepProcessor extends AbstractProcessingTool {
         if (!context.getDeferredReadQueryOwners().isEmpty()) {
             pendingReadQueryOwners.addAll(context.getDeferredReadQueryOwners());
         }
+        if (roundEnv.processingOver()) {
+            pendingReadQueryOwners.clear();
+            pendingDetachedReadQueries.clear();
+        }
         compilationExecuted = true;
         return false;
     }
 
-    private boolean processPendingReadQueries(RoundEnvironment roundEnv) {
-        Set<? extends Element> roundReadQueries = roundEnv.getElementsAnnotatedWith(ReadQuery.class);
-        for (Element element : roundReadQueries) {
+    private void collectReadQueryElements(Set<? extends Element> elements) {
+        for (Element element : elements) {
             if (element.getEnclosingElement() instanceof TypeElement owner) {
                 pendingReadQueryOwners.add(owner.getQualifiedName().toString());
+            } else {
+                pendingDetachedReadQueries.add(element);
             }
         }
-        if (pendingReadQueryOwners.isEmpty() && roundReadQueries.isEmpty()) {
+    }
+
+    private boolean emitCollectedReadQueries(RoundEnvironment roundEnv) {
+        if (pendingReadQueryOwners.isEmpty() && pendingDetachedReadQueries.isEmpty()) {
             return false;
         }
         java.util.Set<Element> reResolved = new java.util.LinkedHashSet<>();
@@ -172,35 +185,25 @@ public class PipelineStepProcessor extends AbstractProcessingTool {
                 }
             }
         }
-        for (Element element : roundReadQueries) {
-            if (!(element.getEnclosingElement() instanceof TypeElement)) {
-                reResolved.add(element);
-            }
-        }
+        reResolved.addAll(pendingDetachedReadQueries);
+        pendingReadQueryOwners.clear();
+        pendingDetachedReadQueries.clear();
         if (reResolved.isEmpty()) {
-            pendingReadQueryOwners.clear();
             return false;
         }
 
-        PipelineCompilationContext retryContext = new PipelineCompilationContext(
+        PipelineCompilationContext finalContext = new PipelineCompilationContext(
             processingEnv,
             new Jsr269SourceInventory(Set.of(), Set.of(), Set.of(), roundEnv.getRootElements(), reResolved),
             new PipelineCompilerOptions(processingEnv.getOptions()),
             new Jsr269PipelineCompilerDiagnostics(processingEnv.getMessager())
         );
-        retryContext.setAllowDeferredReadQueries(!roundEnv.processingOver());
+        finalContext.setAllowDeferredReadQueries(false);
         try {
             var outcome = new org.pipelineframework.processor.util.ReadQueryDescriptorGenerator(processingEnv)
-                .writeReadQueries(retryContext);
-            if (outcome == org.pipelineframework.processor.util.ReadQueryDescriptorGenerator.Outcome.DEFERRED) {
-                pendingReadQueryOwners.clear();
-                pendingReadQueryOwners.addAll(retryContext.getDeferredReadQueryOwners());
-                return false;
-            }
-            pendingReadQueryOwners.clear();
+                .writeReadQueries(finalContext);
             return outcome == org.pipelineframework.processor.util.ReadQueryDescriptorGenerator.Outcome.FAILED;
         } catch (java.io.IOException e) {
-            pendingReadQueryOwners.clear();
             processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR,
                 "Failed to write read-queries descriptor: " + e.getMessage());
             return true;

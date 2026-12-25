@@ -58,6 +58,8 @@ public class PipelineCompilationContext {
     private Optional<Path> classOutputRoot = Optional.empty();
     @Setter
     private boolean allowDeferredReadQueries;
+    @Setter
+    private boolean deferReadQueriesToFinalRound;
     @Getter(AccessLevel.NONE)
     private Set<String> deferredReadQueryOwners = Set.of();
 
