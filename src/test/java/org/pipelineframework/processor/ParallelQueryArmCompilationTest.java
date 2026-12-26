@@ -201,6 +201,52 @@ class ParallelQueryArmCompilationTest {
                 """)));
     }
 
+    @org.junit.jupiter.api.Test
+    void rejectsNestedPipelineInsideParallelArmWithClearDiagnostic() throws Exception {
+        Path tpl = Files.writeString(directory.resolve("pipeline.tpl"), """
+            module com.example.parnested
+            app "Parallel nested" via local on compute
+
+            record Request
+              value: string
+            record BranchOut
+              value: string
+            record Joined
+              left: BranchOut
+              right: BranchOut
+
+            pipeline of BranchOut: run-branch
+              step Request as "Compute branch"
+
+            pipeline of Joined: main
+              parallel Request
+                left: pipeline using run-branch
+                right: pipeline using run-branch
+              join Joined as "Join branches"
+            """);
+        List<Path> domain = writeSources("application/com/example/parnested/domain", Map.of(
+            "Request.java", "package com.example.parnested.domain; public record Request(String value) {}",
+            "BranchOut.java", "package com.example.parnested.domain; public record BranchOut(String value) {}",
+            "Joined.java", "package com.example.parnested.domain; public record Joined(BranchOut left, BranchOut right) {}"));
+        Path classes = Files.createDirectories(directory.resolve("classes"));
+        Path generated = Files.createDirectories(directory.resolve("target/generated-sources/pipeline"));
+        var compiler = ToolProvider.getSystemJavaCompiler();
+        var diagnostics = new DiagnosticCollector<JavaFileObject>();
+        try (var manager = compiler.getStandardFileManager(diagnostics, null, null)) {
+            var task = compiler.getTask(null, manager, diagnostics, List.of(
+                "-proc:only", "-classpath", System.getProperty("java.class.path"), "-d", classes.toString(),
+                "-Apipeline.config=" + tpl, "-Apipeline.module=app", "-Apipeline.moduleDir=" + directory,
+                "-Apipeline.generatedSourcesDir=" + generated, "-Apipeline.orchestrator.generate=true"),
+                null, manager.getJavaFileObjectsFromPaths(domain));
+            task.setProcessors(List.of(new PipelineStepProcessor()));
+            assertFalse(task.call(), "Expected nested pipeline inside parallel arm to fail fast during discovery");
+        }
+        String messages = diagnostics.getDiagnostics().toString();
+        assertTrue(messages.contains("run-branch"), messages);
+        assertTrue(messages.contains("parallel arm"), messages);
+        assertTrue(messages.contains("inline"), messages);
+    }
+
     private List<Path> writeSources(String root, Map<String, String> sources) throws Exception {
         List<Path> files = new ArrayList<>();
         for (var entry : sources.entrySet()) {

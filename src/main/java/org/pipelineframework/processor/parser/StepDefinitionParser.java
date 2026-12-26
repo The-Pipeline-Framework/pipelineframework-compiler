@@ -1286,6 +1286,16 @@ public class StepDefinitionParser {
         for (var arm : contract.arms()) {
             for (int index = 0; index < arm.steps().size(); index++) {
                 Map<String, Object> stage = arm.steps().get(index);
+                String nestedPipeline = getStringValue(stage, "pipeline");
+                if (!isBlank(nestedPipeline)) {
+                    String stageName = getStringValue(stage, "name");
+                    report(Diagnostic.Kind.ERROR, "Parallel step '" + name + "' arm '" + arm.armName()
+                        + "' invokes nested pipeline '" + nestedPipeline
+                        + "' at stage '" + stageName
+                        + "', which is not yet supported inside a parallel arm during JSR-269 code generation; "
+                        + "inline the child pipeline's steps directly inside the parallel arm block instead.");
+                    throw new StepSkippedException();
+                }
                 if (!"query".equalsIgnoreCase(getStringValue(stage, "kind"))) {
                     continue;
                 }
