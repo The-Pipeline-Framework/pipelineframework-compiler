@@ -9,7 +9,6 @@ import javax.annotation.processing.ProcessingEnvironment;
 import javax.annotation.processing.RoundEnvironment;
 import javax.annotation.processing.SupportedAnnotationTypes;
 import javax.annotation.processing.SupportedOptions;
-import javax.annotation.processing.SupportedSourceVersion;
 import javax.lang.model.SourceVersion;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.TypeElement;
@@ -62,7 +61,6 @@ import org.pipelineframework.processor.util.RoleMetadataGenerator;
     "tpf.census.hostSocket",
     "pipeline.codegen.rendererProfile" // Optional: renderer profile selection (quarkus)
 })
-@SupportedSourceVersion(SourceVersion.RELEASE_21)
 public class PipelineStepProcessor extends AbstractProcessingTool {
 
     private final PipelineCompiler compiler;
@@ -83,6 +81,11 @@ public class PipelineStepProcessor extends AbstractProcessingTool {
 
     PipelineStepProcessor(PipelineCompiler compiler) {
         this.compiler = Objects.requireNonNull(compiler, "compiler must not be null");
+    }
+
+    @Override
+    public SourceVersion getSupportedSourceVersion() {
+        return SourceVersion.latestSupported();
     }
 
     @Override
