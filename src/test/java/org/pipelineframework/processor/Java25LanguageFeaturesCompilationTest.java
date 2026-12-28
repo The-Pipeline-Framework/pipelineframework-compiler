@@ -103,8 +103,9 @@ class Java25LanguageFeaturesCompilationTest {
             "Expected META-INF/pipeline/order.json");
         assertTrue(Files.exists(tempDir.resolve("classes/META-INF/pipeline/pipeline-contract.json")),
             "Expected META-INF/pipeline/pipeline-contract.json");
-        assertTrue(hasGeneratedJavaSources(tempDir.resolve("target/generated-sources/pipeline")),
-            "Expected compiler to generate Java adapter sources");
+        DiagnosticCollector<JavaFileObject> generatedDiagnostics = compileGeneratedAdapters(
+            tempDir, List.of("--release", "21"));
+        assertZeroWarnings(generatedDiagnostics);
     }
 
     @Test
@@ -217,10 +218,11 @@ class Java25LanguageFeaturesCompilationTest {
             "Expected compiler to emit META-INF/pipeline/order.json under JDK 25");
         assertTrue(Files.exists(tempDir.resolve("classes/META-INF/pipeline/pipeline-contract.json")),
             "Expected compiler to emit META-INF/pipeline/pipeline-contract.json under JDK 25");
-        assertTrue(hasGeneratedJavaSources(tempDir.resolve("target/generated-sources/pipeline")),
-            "Expected compiler to generate Java adapter sources under JDK 25");
         assertTrue(Files.exists(tempDir.resolve("classes/com/example/java25modern/service/SummarizeOrderService.class")),
             "Expected Java 25 user service class to compile cleanly alongside PipelineStepProcessor");
+        DiagnosticCollector<JavaFileObject> generatedDiagnostics = compileGeneratedAdapters(
+            tempDir, List.of("--release", "25"));
+        assertZeroWarnings(generatedDiagnostics);
     }
 
     private static Path writeTpl(Path dir, String appName, String basePackage) throws Exception {
@@ -284,13 +286,55 @@ class Java25LanguageFeaturesCompilationTest {
         return diagnostics;
     }
 
-    private static boolean hasGeneratedJavaSources(Path generatedDir) throws Exception {
-        if (!Files.isDirectory(generatedDir)) {
-            return false;
-        }
+    private static DiagnosticCollector<JavaFileObject> compileGeneratedAdapters(
+        Path dir,
+        List<String> releaseOptions
+    ) throws Exception {
+        Path generatedDir = dir.resolve("target/generated-sources/pipeline");
+        List<Path> generatedSources;
         try (var walk = Files.walk(generatedDir)) {
-            return walk.anyMatch(path -> path.toString().endsWith(".java"));
+            generatedSources = walk.filter(path -> path.toString().endsWith(".java")).toList();
         }
+        assertFalse(generatedSources.isEmpty(), "Expected compiler to generate Java adapter sources");
+
+        Path stubsRoot = dir.resolve("stubs");
+        List<Path> stubs = List.of(
+            writeSource(stubsRoot, "io/quarkus/arc/Unremovable.java",
+                "package io.quarkus.arc; public @interface Unremovable {}"),
+            writeSource(stubsRoot, "jakarta/enterprise/context/Dependent.java",
+                "package jakarta.enterprise.context; public @interface Dependent {}"),
+            writeSource(stubsRoot, "jakarta/enterprise/context/ApplicationScoped.java",
+                "package jakarta.enterprise.context; public @interface ApplicationScoped {}"),
+            writeSource(stubsRoot, "jakarta/inject/Inject.java",
+                "package jakarta.inject; public @interface Inject {}"),
+            writeSource(stubsRoot, "jakarta/inject/Singleton.java",
+                "package jakarta.inject; public @interface Singleton {}"),
+            writeSource(stubsRoot, "org/pipelineframework/step/ConfigurableStep.java",
+                "package org.pipelineframework.step; public abstract class ConfigurableStep {}"),
+            writeSource(stubsRoot, "org/pipelineframework/step/StepOneToOne.java",
+                "package org.pipelineframework.step; public interface StepOneToOne<I, O> { io.smallrye.mutiny.Uni<O> applyOneToOne(I in); }"),
+            writeSource(stubsRoot, "org/pipelineframework/telemetry/LocalClientTracing.java",
+                "package org.pipelineframework.telemetry; public final class LocalClientTracing { public static <T> io.smallrye.mutiny.Uni<T> traceUnary(String service, String method, io.smallrye.mutiny.Uni<T> uni) { return uni; } }")
+        );
+
+        Path generatedClasses = Files.createDirectories(dir.resolve("generated-classes"));
+        var compiler = ToolProvider.getSystemJavaCompiler();
+        var diagnostics = new DiagnosticCollector<JavaFileObject>();
+        var allSources = new java.util.ArrayList<Path>(stubs);
+        allSources.addAll(generatedSources);
+        var options = new java.util.ArrayList<String>(releaseOptions);
+        options.addAll(List.of(
+            "-proc:none",
+            "-classpath", System.getProperty("java.class.path") + java.io.File.pathSeparator + dir.resolve("classes"),
+            "-d", generatedClasses.toString()
+        ));
+        try (var manager = compiler.getStandardFileManager(diagnostics, null, null)) {
+            var task = compiler.getTask(
+                null, manager, diagnostics, options, null, manager.getJavaFileObjectsFromPaths(allSources));
+            boolean ok = task.call();
+            assertTrue(ok, () -> "Generated adapter compilation failed: " + diagnostics.getDiagnostics());
+        }
+        return diagnostics;
     }
 
     private static void assertZeroWarnings(DiagnosticCollector<JavaFileObject> diagnostics) {
