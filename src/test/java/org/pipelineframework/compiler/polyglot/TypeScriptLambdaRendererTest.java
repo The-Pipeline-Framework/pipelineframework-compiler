@@ -159,18 +159,34 @@ class TypeScriptLambdaRendererTest {
         String reduceBody = "{\"event\":\"item\",\"payload\":{\"lineSeq\":100,\"price\":1.25}}\n{\"event\":\"complete\"}\n";
         String reduceSig = TransitionWorkerSignature.sign(
             WORKER_SECRET, "POST", "/tpf/functions/reduce-items/reduce", nowIso, "nonce-3",
+            reduceBody.getBytes(StandardCharsets.UTF_8));
+        String reduceSentinelSig = TransitionWorkerSignature.sign(
+            WORKER_SECRET, "POST", "/tpf/functions/reduce-items/reduce", nowIso, "nonce-3",
             "STREAMING-NDJSON-V1".getBytes(StandardCharsets.UTF_8));
         String truncatedBody = "{\"event\":\"item\",\"payload\":{\"lineSeq\":100,\"price\":1.25}}\n";
+        String truncatedSig = TransitionWorkerSignature.sign(
+            WORKER_SECRET, "POST", "/tpf/functions/reduce-items/reduce", nowIso, "nonce-3",
+            truncatedBody.getBytes(StandardCharsets.UTF_8));
+        String connCmdBody = "{\"operation\":\"ledger.settle\",\"input\":{\"count\":2,\"total\":19.99},\"dispatchIdentity\":{\"commandId\":\"c1\",\"occurrenceId\":\"o1\",\"attemptId\":\"a1\",\"providerIdempotencyKey\":\"k1\"},\"secrets\":{\"apiKey\":\"EVIL_WIRE_OVERRIDE\"}}";
+        String connCmdSig = TransitionWorkerSignature.sign(
+            WORKER_SECRET, "POST", "/tpf/connector/command/ledger.settle/dispatch", nowIso, "nonce-c1",
+            connCmdBody.getBytes(StandardCharsets.UTF_8));
+        String findQueryBody = "{\"orderSeq\":9007199254740993,\"total\":19.9900}";
+        String findQuerySig = signV1Query(QUERY_SECRET, "POST", "/app/queries/find-order", "find-order", "plat-1", Long.toString(nowSec), findQueryBody);
+        String getQuerySig = signV1Query(QUERY_SECRET, "GET", "/app/queries/list-orders", "list-orders", "plat-1", Long.toString(nowSec), "");
 
-        String manifestJson = "[{\"bindingId\":\"b1\",\"bindingMode\":\"SSM_SECRET_REF\",\"slotName\":\"db\",\"category\":\"postgres\",\"tier\":\"MANAGED\",\"principalRole\":\"app_query_ro\",\"credentialVersion\":1,\"ssmParameterArn\":\"arn:aws:ssm:us-east-2:123456789012:parameter/tpf/deps/s/e/db/app_query_ro/v1\",\"ssmParameterVersion\":\"1\"},{\"bindingId\":\"b2\",\"bindingMode\":\"IAM_GRANT\",\"slotName\":\"kv\",\"category\":\"dynamodb\",\"tier\":\"MANAGED\",\"principalRole\":\"app_rw\",\"credentialVersion\":1,\"iamPolicyArn\":\"arn:aws:iam::123456789012:policy/tpf/deps/s/e/kv/app_rw\"}]";
+        String manifestJson = "[{\"bindingId\":\"b1\",\"bindingMode\":\"SSM_SECRET_REF\",\"slotName\":\"db\",\"category\":\"postgres\",\"tier\":\"MANAGED\",\"principalRole\":\"app_query_ro\",\"credentialVersion\":1,\"ssmParameterArn\":\"arn:aws:ssm:us-east-2:123456789012:parameter/tpf/deps/s/e/db/app_query_ro/v1\",\"ssmParameterVersion\":\"1\"},{\"bindingId\":\"b2\",\"bindingMode\":\"IAM_GRANT\",\"slotName\":\"kv\",\"category\":\"dynamodb\",\"tier\":\"MANAGED\",\"principalRole\":\"app_query_ro\",\"credentialVersion\":1,\"iamPolicyArn\":\"arn:aws:iam::123456789012:policy/tpf/deps/s/e/kv/app_query_ro\"}]";
         String manifestDigest = "sha256:" + HexFormat.of().formatHex(
             MessageDigest.getInstance("SHA-256").digest(manifestJson.getBytes(StandardCharsets.UTF_8)));
+        String rwManifestJson = "[{\"bindingId\":\"b2\",\"bindingMode\":\"IAM_GRANT\",\"slotName\":\"kv\",\"category\":\"dynamodb\",\"tier\":\"MANAGED\",\"principalRole\":\"app_rw\",\"credentialVersion\":1,\"iamPolicyArn\":\"arn:aws:iam::123456789012:policy/tpf/deps/s/e/kv/app_rw\"}]";
+        String rwManifestDigest = "sha256:" + HexFormat.of().formatHex(
+            MessageDigest.getInstance("SHA-256").digest(rwManifestJson.getBytes(StandardCharsets.UTF_8)));
 
         Path runner = out.resolve("verify.mjs");
         Files.writeString(runner, """
             import assert from 'node:assert/strict';
             import { createFunctionLambdaHandler, assertPureFunctionEnvironment } from './lambda.ts';
-            import { resolveMaxLogBytes, withBoundedLogs, DEFAULT_MAX_LOG_BYTES_PER_INVOKE } from './lambda-runtime.ts';
+            import { resolveMaxLogBytes, withBoundedLogs, DEFAULT_MAX_LOG_BYTES_PER_INVOKE, parseWithRawNumbers, unwrapRaw, fetchPinnedSsmParameter } from './lambda-runtime.ts';
             import { hydrateRuntimeBindings } from './bindings-hydrator.ts';
             import { verifyQueryRequest } from './read-query-middleware.ts';
             import { createReadQueryLambdaHandler } from './read-lambda.ts';
@@ -233,7 +249,7 @@ class TypeScriptLambdaRendererTest {
             assert.equal(split.headers['content-type'], 'application/x-ndjson');
             assert.ok(split.body.trim().endsWith('{"event":"complete"}'));
 
-            // MANY_TO_ONE with complete sentinel succeeds; truncated stream fails closed
+            // MANY_TO_ONE verifies exact NDJSON body bytes (sentinel bypass rejected on Lambda!)
             const red = await fnHandler({
               rawPath: '/tpf/functions/reduce-items/reduce',
               requestContext: { http: { method: 'POST' } },
@@ -242,6 +258,14 @@ class TypeScriptLambdaRendererTest {
             });
             assert.equal(red.statusCode, 200);
             assert.equal(JSON.parse(red.body).payload.count, 1);
+
+            const redSentinel = await fnHandler({
+              rawPath: '/tpf/functions/reduce-items/reduce',
+              requestContext: { http: { method: 'POST' } },
+              headers: { 'x-tpf-worker-timestamp': %s, 'x-tpf-worker-nonce': 'nonce-3', 'x-tpf-worker-signature': %s },
+              body: %s,
+            });
+            assert.equal(redSentinel.statusCode, 401);
 
             const trunc = await fnHandler({
               rawPath: '/tpf/functions/reduce-items/reduce',
@@ -252,7 +276,30 @@ class TypeScriptLambdaRendererTest {
             assert.equal(JSON.parse(trunc.body).status, 'ERROR');
             assert.equal(JSON.parse(trunc.body).code, 'TRUNCATED_STREAM');
 
-            // 3. Log cap clamps to <= 64 KB/invoke and truncates stdout cleanly.
+            // Unclassified error sanitization (no secret/DB URL leak)
+            const leakyHandler = createFunctionLambdaHandler({
+              validateOrder: async () => { throw new Error('postgres://secret:pass@db.internal/prod'); },
+              async *splitItems() {},
+              reduceItems: async () => ({ count: 0, total: '0' }),
+            }, { sharedSecret: %s, nowMs: () => %d * 1000, env: {} });
+            const leakRes = await leakyHandler({
+              rawPath: '/tpf/functions/validate-order',
+              requestContext: { http: { method: 'POST' } },
+              headers: { 'x-tpf-worker-timestamp': %s, 'x-tpf-worker-nonce': 'nonce-1', 'x-tpf-worker-signature': %s },
+              body: %s,
+            });
+            assert.equal(leakRes.body.includes('secret:pass'), false);
+            assert.equal(JSON.parse(leakRes.body).code, 'INTERNAL_ERROR');
+
+            // Literal "__raw" JSON key is NOT corrupted by raw number token tracking
+            assert.deepEqual(unwrapRaw(parseWithRawNumbers('{"__raw":"keep-me","n":42}')), { __raw: 'keep-me', n: 42 });
+
+            // SSM missing ARN fails closed
+            await assert.rejects(() => fetchPinnedSsmParameter(
+              'arn:aws:ssm:us-east-2:123456789012:parameter/missing-arn', '1', 'SecureString', 'test',
+              async () => ({ Parameter: { Type: 'SecureString', Version: 1, Value: 'ok' } })));
+
+            // 3. Log cap clamps to <= 64 KB/invoke and counts truncation notice INSIDE limit.
             assert.equal(resolveMaxLogBytes(undefined), DEFAULT_MAX_LOG_BYTES_PER_INVOKE);
             assert.equal(resolveMaxLogBytes('999999'), DEFAULT_MAX_LOG_BYTES_PER_INVOKE);
             assert.equal(resolveMaxLogBytes('512'), 512);
@@ -267,7 +314,7 @@ class TypeScriptLambdaRendererTest {
             } finally {
               process.stdout.write = origWrite;
             }
-            assert.ok(captured.startsWith('A'.repeat(64)));
+            assert.ok(Buffer.byteLength(captured, 'utf8') <= 64, `Expected <= 64 bytes, got ${Buffer.byteLength(captured, 'utf8')}`);
             assert.ok(captured.includes('[tpf] log output truncated at 64 bytes'));
             assert.equal(captured.includes('B'), false);
 
@@ -295,6 +342,13 @@ class TypeScriptLambdaRendererTest {
               env: { TPF_AWS_DURABLE_WORKER_PARAMETER_ARN: 'arn:aws:ssm:us-east-2:123456789012:parameter/tpf/worker' },
             }));
             await assert.rejects(() => hydrateRuntimeBindings({
+              mode: 'read-only',
+              env: {
+                TPF_DEPENDENCY_BINDINGS_JSON: %s,
+                TPF_DEPENDENCY_BINDINGS_DIGEST: %s,
+              },
+            }));
+            await assert.rejects(() => hydrateRuntimeBindings({
               mode: 'connector',
               env: {
                 TPF_DEPENDENCY_BINDINGS_JSON: %s,
@@ -312,8 +366,12 @@ class TypeScriptLambdaRendererTest {
             assert.equal(verifyQueryRequest(%s, 'POST', '/app/queries/list-orders', {}, Buffer.alloc(16385), %d, 300).statusCode, 413);
 
             const readHandler = createReadQueryLambdaHandler({
-              'list-orders': async () => ({ count: 2, total: '19.99' }),
-              'find-order': async () => ({ big: 'x'.repeat(270_000) }),
+              'list-orders': async (input) => ({ count: input.count, total: String(input.total) }),
+              'find-order': async (input) => {
+                assert.equal(input.orderSeq, 9007199254740993n);
+                assert.equal(input.total, '19.9900');
+                return { receiptId: 'rcpt-1', settledAmount: input.total };
+              },
             }, { signingKey: %s, nowEpochSeconds: () => %d, env: {} });
             const rOk = await readHandler({
               rawPath: '/app/queries/list-orders',
@@ -323,7 +381,79 @@ class TypeScriptLambdaRendererTest {
             });
             assert.equal(rOk.statusCode, 200);
             assert.equal(rOk.headers['cache-control'], 'no-store');
-            assert.equal(typeof createConnectorLambdaHandler, 'function');
+            const rExact = await readHandler({
+              rawPath: '/app/queries/find-order',
+              requestContext: { http: { method: 'POST' } },
+              headers: { 'x-tpf-platform-id': 'plat-1', 'x-tpf-timestamp': %s, 'x-tpf-query-id': 'find-order', 'x-tpf-query-signature': %s },
+              body: %s,
+            });
+            assert.equal(rExact.statusCode, 200);
+            assert.match(rExact.body, /"settledAmount":19\\.9900/);
+            const rGet = await readHandler({
+              rawPath: '/app/queries/list-orders',
+              rawQueryString: 'count=2&total=19.99',
+              requestContext: { http: { method: 'GET' } },
+              headers: { 'x-tpf-platform-id': 'plat-1', 'x-tpf-timestamp': %s, 'x-tpf-query-id': 'list-orders', 'x-tpf-query-signature': %s },
+            });
+            assert.equal(rGet.statusCode, 200);
+            assert.equal(JSON.parse(rGet.body).count, 2);
+            const rGetDup = await readHandler({
+              rawPath: '/app/queries/list-orders',
+              rawQueryString: 'count=2&count=3&total=19.99',
+              requestContext: { http: { method: 'GET' } },
+              headers: { 'x-tpf-platform-id': 'plat-1', 'x-tpf-timestamp': %s, 'x-tpf-query-id': 'list-orders', 'x-tpf-query-signature': %s },
+            });
+            assert.equal(rGetDup.statusCode, 400);
+
+            // 6. connector-lambda: pre-auth HMAC before hydration, passes appConfig/dependencies/dependencySecrets, ignores wire secrets override, sanitizes 500
+            let hydrateCalls = 0;
+            const connHandler = createConnectorLambdaHandler({
+              commands: {
+                ledgerSettle: {
+                  dispatch: async (_input, ctx) => {
+                    assert.equal(ctx.secrets.apiKey, 'HYDRATED_SECRET');
+                    assert.equal(ctx.appConfig.mode, 'prod');
+                    assert.equal(ctx.dependencies.length, 2);
+                    assert.equal(ctx.dependencySecrets.db.user, 'ro_user');
+                    return { outcome: 'SUCCEEDED', payload: { receiptId: 'r-1', settledAmount: '19.99' } };
+                  },
+                },
+              },
+            }, {
+              sharedSecret: %s,
+              nowMs: () => %d * 1000,
+              env: {
+                TPF_AWS_DURABLE_APP_CONFIG_PARAMETER_ARN: 'arn:aws:ssm:us-east-2:123456789012:parameter/tpf/cfg',
+                TPF_AWS_DURABLE_APP_CONFIG_PARAMETER_VERSION: '1',
+                TPF_AWS_DURABLE_APP_SECRETS_PARAMETER_ARN: 'arn:aws:ssm:us-east-2:123456789012:parameter/tpf/sec',
+                TPF_AWS_DURABLE_APP_SECRETS_PARAMETER_VERSION: '1',
+                TPF_DEPENDENCY_BINDINGS_JSON: %s,
+                TPF_DEPENDENCY_BINDINGS_DIGEST: %s,
+              },
+              ssmFetcher: async (nameWithVer) => {
+                hydrateCalls += 1;
+                const arn = nameWithVer.slice(0, nameWithVer.lastIndexOf(':'));
+                if (arn.endsWith('/cfg')) return { Parameter: { ARN: arn, Type: 'String', Version: 1, Value: '{"mode":"prod"}' } };
+                if (arn.endsWith('/sec')) return { Parameter: { ARN: arn, Type: 'SecureString', Version: 1, Value: '{"apiKey":"HYDRATED_SECRET"}' } };
+                return { Parameter: { ARN: arn, Type: 'SecureString', Version: 1, Value: '{"user":"ro_user"}' } };
+              },
+            });
+            const cBad = await connHandler({
+              rawPath: '/tpf/connector/command/ledger.settle/dispatch',
+              requestContext: { http: { method: 'POST' } },
+              headers: { 'x-tpf-worker-timestamp': %s, 'x-tpf-worker-nonce': 'nonce-c1', 'x-tpf-worker-signature': 'deadbeef' },
+              body: %s,
+            });
+            assert.equal(cBad.statusCode, 401);
+            assert.equal(hydrateCalls, 0);
+            const cOk = await connHandler({
+              rawPath: '/tpf/connector/command/ledger.settle/dispatch',
+              requestContext: { http: { method: 'POST' } },
+              headers: { 'x-tpf-worker-timestamp': %s, 'x-tpf-worker-nonce': 'nonce-c1', 'x-tpf-worker-signature': %s },
+              body: %s,
+            });
+            assert.equal(cOk.statusCode, 200);
+            assert.equal(JSON.parse(cOk.body).outcome, 'SUCCEEDED');
             console.log('ALL_NODE_LAMBDA_CHECKS_PASSED');
             """.formatted(
             jsStr(WORKER_SECRET), nowSec,
@@ -331,16 +461,25 @@ class TypeScriptLambdaRendererTest {
             jsStr(nowIso), jsStr(unarySig), jsStr(unaryBody),
             jsStr(nowIso), jsStr(splitSig), jsStr(splitBody),
             jsStr(nowIso), jsStr(reduceSig), jsStr(reduceBody),
-            jsStr(nowIso), jsStr(reduceSig), jsStr(truncatedBody),
+            jsStr(nowIso), jsStr(reduceSentinelSig), jsStr(reduceBody),
+            jsStr(nowIso), jsStr(truncatedSig), jsStr(truncatedBody),
+            jsStr(WORKER_SECRET), nowSec,
+            jsStr(nowIso), jsStr(unarySig), jsStr(unaryBody),
             jsStr(manifestDigest), jsStr(manifestJson),
+            jsStr(rwManifestJson), jsStr(rwManifestDigest),
             jsStr(manifestJson),
             jsStr(QUERY_SECRET), jsStr(Long.toString(nowSec)), jsStr(querySig), jsStr(queryBody), nowSec,
             jsStr(QUERY_SECRET), nowSec,
             jsStr(QUERY_SECRET), nowSec,
             jsStr(QUERY_SECRET), nowSec,
-            jsStr(nowIso), // placeholder replaced below
-            jsStr(querySig), jsStr(queryBody))
-            .replace(jsStr(nowIso) + ", 'x-tpf-query-id'", jsStr(Long.toString(nowSec)) + ", 'x-tpf-query-id'"));
+            jsStr(Long.toString(nowSec)), jsStr(querySig), jsStr(queryBody),
+            jsStr(Long.toString(nowSec)), jsStr(findQuerySig), jsStr(findQueryBody),
+            jsStr(Long.toString(nowSec)), jsStr(getQuerySig),
+            jsStr(Long.toString(nowSec)), jsStr(getQuerySig),
+            jsStr(WORKER_SECRET), nowSec,
+            jsStr(manifestJson), jsStr(manifestDigest),
+            jsStr(nowIso), jsStr(connCmdBody),
+            jsStr(nowIso), jsStr(connCmdSig), jsStr(connCmdBody)));
 
         // Fix timestamp passed to readHandler (uses epoch seconds).
         String fixedRunner = Files.readString(runner)
@@ -359,7 +498,7 @@ class TypeScriptLambdaRendererTest {
     }
 
     @Test
-    void rejectsInvalidReadQueriesSpec() {
+    void rejectsInvalidReadQueriesSpec(@TempDir Path temp) throws Exception {
         var template = new org.pipelineframework.config.template.PipelineTemplateConfigLoader().load(
             writeTempYaml(PIPELINE_YAML));
         assertThrows(IllegalArgumentException.class,
@@ -374,6 +513,52 @@ class TypeScriptLambdaRendererTest {
             () -> TypeScriptReadQueryEmitter.emitFromJson(
                 "{\"queries\":[{\"queryId\":\"missing-type\",\"methods\":[\"POST\"],\"inputType\":\"Nope\",\"outputType\":\"OrderSummary\"}]}",
                 template.typeModel()));
+
+        // Nullable enum includes null; GET rejects nullable object/array/union; Python ignores sibling read-queries.source.json.
+        String nullableYaml = """
+            version: 3
+            appName: NullableApp
+            basePackage: com.example.nullable
+            transport: LOCAL
+            platform: COMPUTE
+            types:
+              Status:
+                wraps: string
+                allowedValues: [OPEN, CLOSED]
+              Filter:
+                fields:
+                  - name: status
+                    type: Status
+                    nullability: nullable
+                    presence: optional
+              Nested:
+                fields:
+                  - name: payload
+                    type: Filter
+                    nullability: nullable
+                    presence: optional
+            steps:
+              - name: Echo
+                cardinality: ONE_TO_ONE
+                input: Filter
+                output: Filter
+            """;
+        Path ny = temp.resolve("nullable.yaml");
+        Files.writeString(ny, nullableYaml);
+        var nTemplate = new org.pipelineframework.config.template.PipelineTemplateConfigLoader().load(ny);
+        var emitted = TypeScriptReadQueryEmitter.emitFromJson(
+            "{\"queries\":[{\"queryId\":\"filter-items\",\"methods\":[\"GET\"],\"inputType\":\"Filter\",\"outputType\":\"Filter\"}]}",
+            nTemplate.typeModel());
+        assertTrue(emitted.json().contains("null"), "Nullable enum schema must include null");
+        assertThrows(IllegalArgumentException.class,
+            () -> TypeScriptReadQueryEmitter.emitFromJson(
+                "{\"queries\":[{\"queryId\":\"nested-get\",\"methods\":[\"GET\"],\"inputType\":\"Nested\",\"outputType\":\"Filter\"}]}",
+                nTemplate.typeModel()));
+        Files.writeString(temp.resolve(TypeScriptReadQueryEmitter.DEFAULT_SOURCE_FILE),
+            "{\"queries\":[{\"queryId\":\"BAD_IGNORED_FOR_PY\",\"methods\":[\"POST\"],\"inputType\":\"Filter\",\"outputType\":\"Filter\"}]}");
+        Path pyOut = temp.resolve("py-out");
+        assertDoesNotThrow(() -> PolyglotCompiler.compile(PolyglotCompiler.Target.PYTHON, ny, pyOut));
+        assertFalse(Files.exists(pyOut.resolve(PolyglotCompiler.READ_QUERIES_RELATIVE_PATH)));
     }
 
     private static Path writeTempYaml(String content) {

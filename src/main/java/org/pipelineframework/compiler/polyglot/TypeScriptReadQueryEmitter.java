@@ -39,20 +39,37 @@ import org.pipelineframework.orchestrator.release.PipelineReadQueryDescriptor;
 public final class TypeScriptReadQueryEmitter {
 
     public static final String DEFAULT_SOURCE_FILE = "read-queries.source.json";
+    private static final int MAX_QUERIES = 256;
+    private static final int MAX_SUMMARY_CHARS = 256;
+    private static final int MAX_DESCRIPTION_CHARS = 2048;
     private static final Gson CANONICAL_GSON = new GsonBuilder().disableHtmlEscaping().create();
     private static final Gson PRETTY_GSON = new GsonBuilder().disableHtmlEscaping().setPrettyPrinting().create();
 
     private TypeScriptReadQueryEmitter() {
     }
 
+    /** Canonical type names for one declared TypeScript read query. */
+    public record ReadQueryTypeBinding(String inputType, String outputType) {
+        public ReadQueryTypeBinding {
+            Objects.requireNonNull(inputType, "inputType");
+            Objects.requireNonNull(outputType, "outputType");
+        }
+    }
+
     /** Immutable result of parsing and validating TypeScript read-query declarations. */
     public record EmittedReadQueries(
         PipelineReadQueriesDescriptor descriptor,
-        String json
+        String json,
+        Map<String, ReadQueryTypeBinding> typeBindings
     ) {
         public EmittedReadQueries {
             Objects.requireNonNull(descriptor, "descriptor");
             Objects.requireNonNull(json, "json");
+            typeBindings = Map.copyOf(Objects.requireNonNull(typeBindings, "typeBindings"));
+        }
+
+        public EmittedReadQueries(PipelineReadQueriesDescriptor descriptor, String json) {
+            this(descriptor, json, Map.of());
         }
     }
 
@@ -87,8 +104,12 @@ public final class TypeScriptReadQueryEmitter {
         if (rawQueries.isEmpty()) {
             throw new IllegalArgumentException("read-queries source must declare at least one query");
         }
+        if (rawQueries.size() > MAX_QUERIES) {
+            throw new IllegalArgumentException("read-queries source exceeds maximum of " + MAX_QUERIES + " queries");
+        }
 
         List<PipelineReadQueryDescriptor> descriptors = new ArrayList<>(rawQueries.size());
+        Map<String, ReadQueryTypeBinding> typeBindings = new TreeMap<>();
         Set<String> seenIds = new LinkedHashSet<>();
         for (JsonElement element : rawQueries) {
             if (!element.isJsonObject()) {
@@ -106,6 +127,14 @@ public final class TypeScriptReadQueryEmitter {
             List<String> methods = parseSortedMethods(q, queryId);
             String summary = optionalString(q, "summary");
             String description = optionalString(q, "description");
+            if (summary.length() > MAX_SUMMARY_CHARS) {
+                throw new IllegalArgumentException(
+                    "Read query '" + queryId + "' summary exceeds " + MAX_SUMMARY_CHARS + " characters");
+            }
+            if (description.length() > MAX_DESCRIPTION_CHARS) {
+                throw new IllegalArgumentException(
+                    "Read query '" + queryId + "' description exceeds " + MAX_DESCRIPTION_CHARS + " characters");
+            }
             String inputType = requireString(q, "inputType");
             String outputType = requireString(q, "outputType");
             Map<String, Object> inputSchema = deriveSchema(inputType, typeModel, new LinkedHashSet<>(), queryId + " input");
@@ -113,6 +142,7 @@ public final class TypeScriptReadQueryEmitter {
             if (methods.contains("GET")) {
                 validateGetInputSchema(inputSchema, queryId);
             }
+            typeBindings.put(queryId, new ReadQueryTypeBinding(inputType, outputType));
             descriptors.add(new PipelineReadQueryDescriptor(
                 queryId,
                 PipelineReadQueriesDescriptor.expectedPath(queryId),
@@ -145,7 +175,7 @@ public final class TypeScriptReadQueryEmitter {
         outputPayload.put("descriptorVersion", descriptorVersion);
         outputPayload.put("descriptorHash", descriptorHash);
         outputPayload.put("queries", queryMaps);
-        return new EmittedReadQueries(descriptor, PRETTY_GSON.toJson(outputPayload) + "\n");
+        return new EmittedReadQueries(descriptor, PRETTY_GSON.toJson(outputPayload) + "\n", typeBindings);
     }
 
     private static List<String> parseSortedMethods(JsonObject q, String queryId) {
@@ -183,8 +213,15 @@ public final class TypeScriptReadQueryEmitter {
         if (rawProps instanceof Map<?, ?> props) {
             for (var entry : props.entrySet()) {
                 if (entry.getValue() instanceof Map<?, ?> propSchema) {
+                    if (propSchema.containsKey("oneOf")) {
+                        throw new IllegalArgumentException(
+                            "GET read query '" + queryId + "' parameter '" + entry.getKey()
+                                + "' must be a scalar type (union/oneOf requires POST)");
+                    }
                     Object propType = propSchema.get("type");
-                    if ("object".equals(propType) || "array".equals(propType)) {
+                    boolean nonScalar = "object".equals(propType) || "array".equals(propType)
+                        || (propType instanceof List<?> list && (list.contains("object") || list.contains("array")));
+                    if (nonScalar) {
                         throw new IllegalArgumentException(
                             "GET read query '" + queryId + "' parameter '" + entry.getKey()
                                 + "' must be a scalar type (use POST for nested objects/arrays)");
@@ -224,6 +261,13 @@ public final class TypeScriptReadQueryEmitter {
                             if (baseType instanceof String s) {
                                 Map<String, Object> nullable = new TreeMap<>(fieldSchema);
                                 nullable.put("type", List.of(s, "null"));
+                                if (fieldSchema.get("enum") instanceof List<?> values) {
+                                    List<Object> nullableEnum = new ArrayList<>(values);
+                                    if (!nullableEnum.contains(null)) {
+                                        nullableEnum.add(null);
+                                    }
+                                    nullable.put("enum", nullableEnum);
+                                }
                                 fieldSchema = nullable;
                             }
                         }

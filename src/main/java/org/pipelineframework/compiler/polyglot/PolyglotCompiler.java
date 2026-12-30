@@ -209,11 +209,14 @@ public final class PolyglotCompiler {
      * @throws IOException when reading {@code pipeline.yaml} or writing generated files fails
      */
     public static CompileResult compile(Target target, Path pipelineYaml, Path outputDirectory) throws IOException {
-        Path siblingReadQueries = pipelineYaml.toAbsolutePath().normalize()
-            .resolveSibling(TypeScriptReadQueryEmitter.DEFAULT_SOURCE_FILE);
-        Optional<Path> readQueriesSpec = Files.isRegularFile(siblingReadQueries)
-            ? Optional.of(siblingReadQueries)
-            : Optional.empty();
+        Optional<Path> readQueriesSpec = Optional.empty();
+        if (target == Target.TYPESCRIPT) {
+            Path siblingReadQueries = pipelineYaml.toAbsolutePath().normalize()
+                .resolveSibling(TypeScriptReadQueryEmitter.DEFAULT_SOURCE_FILE);
+            if (Files.isRegularFile(siblingReadQueries)) {
+                readQueriesSpec = Optional.of(siblingReadQueries);
+            }
+        }
         return compile(target, pipelineYaml, outputDirectory, readQueriesSpec);
     }
 
@@ -267,6 +270,7 @@ public final class PolyglotCompiler {
             renderReplayTopologyJson(template, yamlConfig)));
 
         List<org.pipelineframework.orchestrator.release.PipelineReadQueryDescriptor> emittedQueries = List.of();
+        Map<String, TypeScriptReadQueryEmitter.ReadQueryTypeBinding> readQueryTypes = Map.of();
         if (readQueriesSpec.isPresent()) {
             if (target != Target.TYPESCRIPT) {
                 throw new IllegalArgumentException(
@@ -274,6 +278,7 @@ public final class PolyglotCompiler {
             }
             var emitted = TypeScriptReadQueryEmitter.emit(readQueriesSpec.orElseThrow(), typeModel);
             emittedQueries = emitted.descriptor().queries();
+            readQueryTypes = emitted.typeBindings();
             written.add(writeFile(outputDirectory.resolve(READ_QUERIES_RELATIVE_PATH), emitted.json()));
         }
 
@@ -281,7 +286,7 @@ public final class PolyglotCompiler {
         switch (target) {
             case TYPESCRIPT -> {
                 languageFiles.putAll(TypeScriptStubRenderer.render(plan));
-                languageFiles.putAll(TypeScriptLambdaRenderer.render(plan, emittedQueries));
+                languageFiles.putAll(TypeScriptLambdaRenderer.render(plan, emittedQueries, readQueryTypes));
             }
             case PYTHON -> languageFiles.putAll(PythonStubRenderer.render(plan));
             case PHP -> languageFiles.putAll(PhpStubRenderer.render(plan));
