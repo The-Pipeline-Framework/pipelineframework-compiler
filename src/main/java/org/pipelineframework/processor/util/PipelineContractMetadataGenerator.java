@@ -170,6 +170,31 @@ public class PipelineContractMetadataGenerator {
                     org.pipelineframework.config.parallel.ParallelContractCodec.toMap(
                         yamlStep.parallel().orElseThrow())));
             }
+            if (yamlStep != null && yamlStep.operationSelection().isPresent()) {
+                var sel = yamlStep.operationSelection().orElseThrow();
+                var binding = yamlConfig == null || yamlConfig.connectors() == null
+                    ? null
+                    : yamlConfig.connectors().get(sel.using());
+                Map<String, Object> connMeta = new LinkedHashMap<>();
+                connMeta.put("bindingName", sel.using());
+                connMeta.put("operation", sel.operation());
+                connMeta.put("operationVersion", sel.operationVersion());
+                if (binding != null) {
+                    if (binding.provider() != null && !binding.provider().isBlank()) {
+                        connMeta.put("provider", binding.provider());
+                    }
+                    if (binding.version() > 0) {
+                        connMeta.put("bindingVersion", binding.version());
+                    }
+                    if (binding.config() != null && !binding.config().isEmpty()) {
+                        connMeta.put("config", immutableSortedMap(binding.config()));
+                    }
+                }
+                if (yamlStep.operationConfig() != null && !yamlStep.operationConfig().isEmpty()) {
+                    connMeta.put("operationConfig", immutableSortedMap(yamlStep.operationConfig()));
+                }
+                descriptor.put("connector", immutableSortedMap(connMeta));
+            }
             steps.add(descriptor);
         }
         String inputContract = model.inputContract() != null && !model.inputContract().isBlank()
