@@ -555,10 +555,10 @@ class TypeScriptLambdaRendererTest {
                 "{\"queries\":[{\"queryId\":\"nested-get\",\"methods\":[\"GET\"],\"inputType\":\"Nested\",\"outputType\":\"Filter\"}]}",
                 nTemplate.typeModel()));
         Files.writeString(temp.resolve(TypeScriptReadQueryEmitter.DEFAULT_SOURCE_FILE),
-            "{\"queries\":[{\"queryId\":\"BAD_IGNORED_FOR_PY\",\"methods\":[\"POST\"],\"inputType\":\"Filter\",\"outputType\":\"Filter\"}]}");
-        Path pyOut = temp.resolve("py-out");
-        assertDoesNotThrow(() -> PolyglotCompiler.compile(PolyglotCompiler.Target.PYTHON, ny, pyOut));
-        assertFalse(Files.exists(pyOut.resolve(PolyglotCompiler.READ_QUERIES_RELATIVE_PATH)));
+            "{\"queries\":[{\"queryId\":\"BAD_IGNORED_FOR_PHP\",\"methods\":[\"POST\"],\"inputType\":\"Filter\",\"outputType\":\"Filter\"}]}");
+        Path phpOut = temp.resolve("php-out");
+        assertDoesNotThrow(() -> PolyglotCompiler.compile(PolyglotCompiler.Target.PHP, ny, phpOut));
+        assertFalse(Files.exists(phpOut.resolve(PolyglotCompiler.READ_QUERIES_RELATIVE_PATH)));
     }
 
     private static Path writeTempYaml(String content) {
