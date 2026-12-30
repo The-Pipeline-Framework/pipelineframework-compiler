@@ -47,6 +47,7 @@ public final class PolyglotCompiler {
     public static final String CONTRACT_RELATIVE_PATH = "META-INF/pipeline/pipeline-contract.json";
     public static final String MANIFEST_RELATIVE_PATH = "META-INF/pipeline/polyglot-manifest.json";
     public static final String REPLAY_TOPOLOGY_RELATIVE_PATH = "META-INF/pipeline/replay-topology.json";
+    public static final String READ_QUERIES_RELATIVE_PATH = "META-INF/pipeline/read-queries.json";
     public static final String POLYGLOT_STEP_KEY_PREFIX = "polyglot:";
     public static final String POLYGLOT_CONNECTOR_PROVIDER = "polyglot.connector";
 
@@ -208,9 +209,32 @@ public final class PolyglotCompiler {
      * @throws IOException when reading {@code pipeline.yaml} or writing generated files fails
      */
     public static CompileResult compile(Target target, Path pipelineYaml, Path outputDirectory) throws IOException {
+        Optional<Path> readQueriesSpec = Optional.empty();
+        if (target == Target.TYPESCRIPT) {
+            Path siblingReadQueries = pipelineYaml.toAbsolutePath().normalize()
+                .resolveSibling(TypeScriptReadQueryEmitter.DEFAULT_SOURCE_FILE);
+            if (Files.isRegularFile(siblingReadQueries)) {
+                readQueriesSpec = Optional.of(siblingReadQueries);
+            }
+        }
+        return compile(target, pipelineYaml, outputDirectory, readQueriesSpec);
+    }
+
+    /**
+     * Compiles a canonical v3 {@code pipeline.yaml} with an optional read-query source file into
+     * class-free contract metadata, polyglot host wiring manifest, optional schema-v1
+     * {@code META-INF/pipeline/read-queries.json}, and thin typed target-language stubs/adapters.
+     */
+    public static CompileResult compile(
+        Target target,
+        Path pipelineYaml,
+        Path outputDirectory,
+        Optional<Path> readQueriesSpec
+    ) throws IOException {
         Objects.requireNonNull(target, "target must not be null");
         Objects.requireNonNull(pipelineYaml, "pipelineYaml must not be null");
         Objects.requireNonNull(outputDirectory, "outputDirectory must not be null");
+        Objects.requireNonNull(readQueriesSpec, "readQueriesSpec must not be null");
 
         PipelineTemplateConfig template = new PipelineTemplateConfigLoader().load(pipelineYaml);
         PipelineYamlConfig yamlConfig = new PipelineYamlConfigLoader().load(pipelineYaml);
@@ -245,11 +269,28 @@ public final class PolyglotCompiler {
             outputDirectory.resolve(REPLAY_TOPOLOGY_RELATIVE_PATH),
             renderReplayTopologyJson(template, yamlConfig)));
 
-        Map<String, String> languageFiles = switch (target) {
-            case TYPESCRIPT -> TypeScriptStubRenderer.render(plan);
-            case PYTHON -> PythonStubRenderer.render(plan);
-            case PHP -> PhpStubRenderer.render(plan);
-        };
+        List<org.pipelineframework.orchestrator.release.PipelineReadQueryDescriptor> emittedQueries = List.of();
+        Map<String, TypeScriptReadQueryEmitter.ReadQueryTypeBinding> readQueryTypes = Map.of();
+        if (readQueriesSpec.isPresent()) {
+            if (target != Target.TYPESCRIPT) {
+                throw new IllegalArgumentException(
+                    "Read-query descriptor emission is currently supported only for the typescript target");
+            }
+            var emitted = TypeScriptReadQueryEmitter.emit(readQueriesSpec.orElseThrow(), typeModel);
+            emittedQueries = emitted.descriptor().queries();
+            readQueryTypes = emitted.typeBindings();
+            written.add(writeFile(outputDirectory.resolve(READ_QUERIES_RELATIVE_PATH), emitted.json()));
+        }
+
+        Map<String, String> languageFiles = new LinkedHashMap<>();
+        switch (target) {
+            case TYPESCRIPT -> {
+                languageFiles.putAll(TypeScriptStubRenderer.render(plan));
+                languageFiles.putAll(TypeScriptLambdaRenderer.render(plan, emittedQueries, readQueryTypes));
+            }
+            case PYTHON -> languageFiles.putAll(PythonStubRenderer.render(plan));
+            case PHP -> languageFiles.putAll(PhpStubRenderer.render(plan));
+        }
         for (Map.Entry<String, String> entry : languageFiles.entrySet()) {
             written.add(writeFile(outputDirectory.resolve(entry.getKey()), entry.getValue()));
         }

@@ -113,6 +113,9 @@ final class TypeScriptStubRenderer {
             sb.append("export interface QueryConnectorContext {\n");
             sb.append("  readonly operation: string;\n");
             sb.append("  readonly secrets: Readonly<Record<string, string>>;\n");
+            sb.append("  readonly appConfig?: Readonly<Record<string, string>>;\n");
+            sb.append("  readonly dependencies?: readonly Readonly<Record<string, unknown>>[];\n");
+            sb.append("  readonly dependencySecrets?: Readonly<Record<string, Readonly<Record<string, string>>>>;\n");
             sb.append("  readonly scope?: string;\n");
             sb.append("}\n\n");
 
@@ -127,6 +130,9 @@ final class TypeScriptStubRenderer {
             sb.append("  readonly operation: string;\n");
             sb.append("  readonly dispatchIdentity: CommandDispatchIdentity;\n");
             sb.append("  readonly secrets: Readonly<Record<string, string>>;\n");
+            sb.append("  readonly appConfig?: Readonly<Record<string, string>>;\n");
+            sb.append("  readonly dependencies?: readonly Readonly<Record<string, unknown>>[];\n");
+            sb.append("  readonly dependencySecrets?: Readonly<Record<string, Readonly<Record<string, string>>>>;\n");
             sb.append("  readonly scope?: string;\n");
             sb.append("}\n\n");
 
@@ -135,6 +141,9 @@ final class TypeScriptStubRenderer {
             sb.append("  readonly recoveryTargetIdentity: string;\n");
             sb.append("  readonly dispatchIdentity: CommandDispatchIdentity;\n");
             sb.append("  readonly secrets: Readonly<Record<string, string>>;\n");
+            sb.append("  readonly appConfig?: Readonly<Record<string, string>>;\n");
+            sb.append("  readonly dependencies?: readonly Readonly<Record<string, unknown>>[];\n");
+            sb.append("  readonly dependencySecrets?: Readonly<Record<string, Readonly<Record<string, string>>>>;\n");
             sb.append("}\n\n");
 
             sb.append("export type QueryConnectorOutcome<T> =\n");
