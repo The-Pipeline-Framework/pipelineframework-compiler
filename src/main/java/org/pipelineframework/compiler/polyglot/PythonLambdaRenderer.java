@@ -264,9 +264,12 @@ final class PythonLambdaRenderer {
                 if not candidate or not candidate.strip():
                     return DEFAULT_MAX_LOG_BYTES_PER_INVOKE
                 trimmed = candidate.strip()
-                if not trimmed.isdigit():
+                if not (trimmed.isascii() and trimmed.isdigit()):
                     return DEFAULT_MAX_LOG_BYTES_PER_INVOKE
-                parsed = int(trimmed)
+                try:
+                    parsed = int(trimmed)
+                except ValueError:
+                    return DEFAULT_MAX_LOG_BYTES_PER_INVOKE
                 if parsed < 0:
                     return DEFAULT_MAX_LOG_BYTES_PER_INVOKE
                 return min(DEFAULT_MAX_LOG_BYTES_PER_INVOKE, parsed)
@@ -312,6 +315,8 @@ final class PythonLambdaRenderer {
             _log_budget_var: contextvars.ContextVar[_LogBudgetState | None] = contextvars.ContextVar(
                 'tpf_log_budget_state', default=None
             )
+            _active_log_states_lock = threading.Lock()
+            _active_log_states: list[_LogBudgetState] = []
             _log_install_lock = threading.Lock()
             _log_interceptors_installed = False
             _base_stdout: Any = None
@@ -320,10 +325,110 @@ final class PythonLambdaRenderer {
             _err_proxy: Any = None
 
 
+            def _current_log_state() -> _LogBudgetState | None:
+                state = _log_budget_var.get()
+                if state is not None:
+                    return state
+                # Child threading.Thread workers do not inherit ContextVar in Python 3.13; fall back
+                # to the active invocation budget so background threads cannot bypass the byte ceiling.
+                with _active_log_states_lock:
+                    if _active_log_states:
+                        return _active_log_states[-1]
+                return None
+
+
+            class _BoundedBinaryBufferProxy:
+                def __init__(self, parent: _BoundedStreamProxy) -> None:
+                    self._parent = parent
+
+                def _emit_notice_binary_locked(self, state: _LogBudgetState, target: Any) -> None:
+                    if state.notice_emitted:
+                        return
+                    state.notice_emitted = True
+                    rem = state.limit - state.written
+                    if rem <= 0:
+                        return
+                    notice_slice = _slice_utf8_safe(state.notice, rem)
+                    if notice_slice:
+                        state.written += len(notice_slice)
+                        target_buf = getattr(target, 'buffer', None)
+                        if target_buf is not None:
+                            target_buf.write(notice_slice)
+                        else:
+                            target.write(notice_slice.decode('utf-8', errors='replace'))
+
+                def write(self, b: Any) -> int:
+                    raw = bytes(b) if isinstance(b, (bytes, bytearray, memoryview)) else str(b).encode('utf-8')
+                    state = _current_log_state()
+                    if state is None:
+                        default_buf = getattr(self._parent._default_target, 'buffer', None)
+                        if default_buf is not None:
+                            return int(default_buf.write(raw))
+                        self._parent._default_target.write(raw.decode('utf-8', errors='replace'))
+                        return len(raw)
+                    target = state.out_target if self._parent._kind == 'stdout' else state.err_target
+                    target_buf = getattr(target, 'buffer', None)
+                    with state.lock:
+                        if state.limit <= 0 or state.notice_emitted:
+                            return len(raw)
+                        remaining_content = state.content_cap - state.written
+                        if remaining_content <= 0:
+                            self._emit_notice_binary_locked(state, target)
+                            return len(raw)
+                        if len(raw) <= remaining_content:
+                            state.written += len(raw)
+                            if target_buf is not None:
+                                target.flush()
+                                target_buf.write(raw)
+                            else:
+                                target.write(raw.decode('utf-8', errors='replace'))
+                            return len(raw)
+                        head = _slice_utf8_safe(raw, remaining_content)
+                        if head:
+                            state.written += len(head)
+                            if target_buf is not None:
+                                target.flush()
+                                target_buf.write(head)
+                            else:
+                                target.write(head.decode('utf-8', errors='replace'))
+                        self._emit_notice_binary_locked(state, target)
+                        return len(raw)
+
+                def writelines(self, lines: Any) -> None:
+                    for line in lines:
+                        self.write(line)
+
+                def flush(self) -> None:
+                    state = _current_log_state()
+                    target = self._parent._default_target if state is None else (
+                        state.out_target if self._parent._kind == 'stdout' else state.err_target
+                    )
+                    target_buf = getattr(target, 'buffer', None)
+                    if target_buf is not None:
+                        target_buf.flush()
+                    else:
+                        target.flush()
+
+                def __getattr__(self, name: str) -> Any:
+                    state = _current_log_state()
+                    target = self._parent._default_target if state is None else (
+                        state.out_target if self._parent._kind == 'stdout' else state.err_target
+                    )
+                    target_buf = getattr(target, 'buffer', None)
+                    if target_buf is not None:
+                        return getattr(target_buf, name)
+                    return getattr(target, name)
+
+
             class _BoundedStreamProxy:
                 def __init__(self, default_target: Any, kind: str) -> None:
                     self._default_target = default_target
                     self._kind = kind
+                    self._buffer_proxy = _BoundedBinaryBufferProxy(self)
+
+                @property
+                def buffer(self) -> _BoundedBinaryBufferProxy:
+                    return self._buffer_proxy
 
                 def _emit_notice_locked(self, state: _LogBudgetState, target: Any) -> None:
                     if state.notice_emitted:
@@ -339,7 +444,7 @@ final class PythonLambdaRenderer {
 
                 def write(self, s: Any) -> int:
                     text = s.decode('utf-8', errors='replace') if isinstance(s, (bytes, bytearray)) else str(s)
-                    state = _log_budget_var.get()
+                    state = _current_log_state()
                     if state is None:
                         return self._default_target.write(text)
                     target = state.out_target if self._kind == 'stdout' else state.err_target
@@ -367,7 +472,7 @@ final class PythonLambdaRenderer {
                         self.write(line)
 
                 def flush(self) -> None:
-                    state = _log_budget_var.get()
+                    state = _current_log_state()
                     if state is None:
                         self._default_target.flush()
                     else:
@@ -375,7 +480,7 @@ final class PythonLambdaRenderer {
                         target.flush()
 
                 def __getattr__(self, name: str) -> Any:
-                    state = _log_budget_var.get()
+                    state = _current_log_state()
                     target = self._default_target if state is None else (
                         state.out_target if self._kind == 'stdout' else state.err_target
                     )
@@ -420,11 +525,18 @@ final class PythonLambdaRenderer {
                     sys.stdout = _out_proxy
                 if swapped_err:
                     sys.stderr = _err_proxy
+                with _active_log_states_lock:
+                    _active_log_states.append(state)
                 token = _log_budget_var.set(state)
                 try:
                     return fn()
                 finally:
                     _log_budget_var.reset(token)
+                    with _active_log_states_lock:
+                        try:
+                            _active_log_states.remove(state)
+                        except ValueError:
+                            pass
                     if swapped_out:
                         sys.stdout = prev_out
                     if swapped_err:
@@ -1147,7 +1259,7 @@ final class PythonLambdaRenderer {
                     sb.append("                        return json_response(401, {'status': 'ERROR', 'code': 'UNAUTHORIZED'})\n");
                     sb.append("                    ctx = t.FunctionContext(step_id='").append(escapePy(step.stepId()))
                         .append("', step_index=").append(step.stepIndex()).append(")\n");
-                    sb.append("                    raw_lines = req.body.decode('utf-8').splitlines()\n");
+                    sb.append("                    raw_lines = [line.rstrip('\\r') for line in req.body.decode('utf-8').split('\\n')]\n");
                     sb.append("                    saw_complete = False\n");
                     sb.append("                    def _stream_inputs() -> Iterator[Any]:\n");
                     sb.append("                        nonlocal saw_complete\n");

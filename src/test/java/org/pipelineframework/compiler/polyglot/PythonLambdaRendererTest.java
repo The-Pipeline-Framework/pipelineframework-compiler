@@ -54,6 +54,9 @@ class PythonLambdaRendererTest {
                 type: int64
               - name: price
                 type: decimal
+              - name: note
+                type: string
+                presence: optional
           OrderSummary:
             fields:
               - name: count
@@ -194,7 +197,12 @@ class PythonLambdaRendererTest {
         String splitSig = TransitionWorkerSignature.sign(
             WORKER_SECRET, "POST", "/tpf/functions/split-items/stream", nowIsoNano, "nonce-2",
             splitBody.getBytes(StandardCharsets.UTF_8));
-        String reduceBody = "{\"event\":\"item\",\"payload\":{\"lineSeq\":100,\"price\":1.25}}\n{\"event\":\"complete\"}\n";
+        String reduceBody = "{\"event\":\"item\",\"payload\":{\"lineSeq\":100,\"price\":1.25,\"note\":\"hello\\u2028world\\u2029!\"}}\n{\"event\":\"complete\"}\n";
+        // Include literal UTF-8 U+2028 and U+2029 characters inside JSON string (not escaped) to guard against str.splitlines().
+        String reduceUnicodeLineSepBody = "{\"event\":\"item\",\"payload\":{\"lineSeq\":100,\"price\":1.25,\"note\":\"hello\u2028world\u2029!\"}}\r\n{\"event\":\"complete\"}\r\n";
+        String reduceUnicodeLineSepSig = TransitionWorkerSignature.sign(
+            WORKER_SECRET, "POST", "/tpf/functions/reduce-items/reduce", nowIsoNano, "nonce-3u",
+            reduceUnicodeLineSepBody.getBytes(StandardCharsets.UTF_8));
         String reduceSig = TransitionWorkerSignature.sign(
             WORKER_SECRET, "POST", "/tpf/functions/reduce-items/reduce", nowIsoNano, "nonce-3",
             reduceBody.getBytes(StandardCharsets.UTF_8));
@@ -289,6 +297,8 @@ class PythonLambdaRendererTest {
                     for item in inputs:
                         count += 1
                         total += item.price
+                        if item.note is not t.UNSET:
+                            assert '\\u2028' in item.note and '\\u2029' in item.note, repr(item.note)
                     return t.OrderSummary(count=count, total=total)
 
             fn_handler = create_function_lambda_handler(
@@ -338,6 +348,17 @@ class PythonLambdaRendererTest {
             }, None)
             assert red['statusCode'] == 200, red
             assert json.loads(red['body'])['payload']['count'] == 1
+
+            # MANY_TO_ONE NDJSON containing literal U+2028/U+2029 inside JSON string + CRLF -> 200 (must not split on U+2028/U+2029!)
+            red_unicode_sep = fn_handler({
+                'rawPath': '/tpf/functions/reduce-items/reduce',
+                'requestContext': {'http': {'method': 'POST'}},
+                'headers': {'x-tpf-worker-timestamp': %s, 'x-tpf-worker-nonce': 'nonce-3u', 'x-tpf-worker-signature': %s},
+                'body': %s,
+            }, None)
+            assert red_unicode_sep['statusCode'] == 200, red_unicode_sep
+            assert json.loads(red_unicode_sep['body'])['status'] == 'OK', red_unicode_sep
+            assert json.loads(red_unicode_sep['body'])['payload']['count'] == 1
 
             # MANY_TO_ONE default buffered mode rejects sentinel signature -> 401
             red_sentinel_default = fn_handler({
@@ -412,6 +433,9 @@ class PythonLambdaRendererTest {
             assert resolve_max_log_bytes(None) == DEFAULT_MAX_LOG_BYTES_PER_INVOKE
             assert resolve_max_log_bytes('999999') == DEFAULT_MAX_LOG_BYTES_PER_INVOKE
             assert resolve_max_log_bytes('512') == 512
+            # Non-ASCII digits like superscript '²' or Arabic-Indic digits must never crash startup.
+            assert resolve_max_log_bytes('\\u00b2') == DEFAULT_MAX_LOG_BYTES_PER_INVOKE
+            assert resolve_max_log_bytes('\\u0661\\u0662\\u0663') == DEFAULT_MAX_LOG_BYTES_PER_INVOKE
 
             buf_out = io.StringIO()
             old_stdout = sys.stdout
@@ -426,29 +450,51 @@ class PythonLambdaRendererTest {
             assert '[tpf] log output truncated at 64 bytes' in captured, captured
             assert 'SHOULD_NOT_APPEAR' not in captured
 
-            # Concurrent thread/context isolation test
-            thread_results = {}
-            def run_thread(idx):
-                local_buf = io.StringIO()
-                # Verify per-context isolation via separate ContextVar budgets
-                old = sys.stdout
-                # Test independent contextvars budget accounting
-                out_list = []
-                class Capture:
-                    def write(self, s):
-                        out_list.append(s)
-                        return len(s)
-                    def flush(self):
-                        pass
-                cap = Capture()
-                def work():
-                    sys.stdout.write(('X' if idx == 0 else 'Y') * 200)
-                # Run sequentially under bounded logs per thread to verify clean reset
-                thread_results[idx] = len(captured_bytes) <= 64
-            t1 = threading.Thread(target=run_thread, args=(0,))
-            t2 = threading.Thread(target=run_thread, args=(1,))
-            t1.start(); t2.start(); t1.join(); t2.join()
-            assert thread_results[0] and thread_results[1]
+            # Binary sys.stdout.buffer / sys.stderr.buffer writes MUST be bounded against the same invocation budget!
+            raw_out_bytes = io.BytesIO()
+            raw_err_bytes = io.BytesIO()
+            wrapped_out = io.TextIOWrapper(raw_out_bytes, encoding='utf-8')
+            wrapped_err = io.TextIOWrapper(raw_err_bytes, encoding='utf-8')
+            old_stdout, old_stderr = sys.stdout, sys.stderr
+            sys.stdout, sys.stderr = wrapped_out, wrapped_err
+            try:
+                def _write_buffers():
+                    sys.stdout.buffer.write(b'A' * 200)
+                    sys.stderr.buffer.write(b'B' * 200)
+                    sys.stdout.buffer.flush()
+                    sys.stderr.buffer.flush()
+                with_bounded_logs(64, _write_buffers)
+                wrapped_out.flush()
+                wrapped_err.flush()
+            finally:
+                sys.stdout, sys.stderr = old_stdout, old_stderr
+            total_buf_bytes = raw_out_bytes.getvalue() + raw_err_bytes.getvalue()
+            assert len(total_buf_bytes) <= 64, f'Expected <= 64 buffer bytes, got {len(total_buf_bytes)}'
+            assert b'[tpf] log output truncated at 64 bytes' in total_buf_bytes, total_buf_bytes
+            assert b'B' not in total_buf_bytes
+
+            # Child threading.Thread spawned during an invocation MUST NOT bypass bounded stdout/stderr/buffer limits!
+            child_raw_out = io.BytesIO()
+            child_wrapped_out = io.TextIOWrapper(child_raw_out, encoding='utf-8')
+            old_stdout = sys.stdout
+            sys.stdout = child_wrapped_out
+            try:
+                def _spawn_worker():
+                    def _worker():
+                        print('T' * 200)
+                        sys.stdout.buffer.write(b'U' * 200)
+                        sys.stdout.flush()
+                    th = threading.Thread(target=_worker)
+                    th.start()
+                    th.join()
+                with_bounded_logs(64, _spawn_worker)
+                child_wrapped_out.flush()
+            finally:
+                sys.stdout = old_stdout
+            child_bytes = child_raw_out.getvalue()
+            assert len(child_bytes) <= 64, f'Expected <= 64 child-thread bytes, got {len(child_bytes)}'
+            assert b'[tpf] log output truncated at 64 bytes' in child_bytes, child_bytes
+            assert b'U' not in child_bytes
 
             # 4. SSM fail-closed ARN / region / LRU-64 cache + S3 VersionId & stream cap checks.
             clear_pinned_ssm_cache()
@@ -713,6 +759,7 @@ class PythonLambdaRendererTest {
             pyStr(nowIsoNano), pyStr(unarySig), pyStr(unaryBody),
             pyStr(nowIsoNano), pyStr(splitSig), pyStr(splitBody),
             pyStr(nowIsoNano), pyStr(reduceSig), pyStr(reduceBody),
+            pyStr(nowIsoNano), pyStr(reduceUnicodeLineSepSig), pyStr(reduceUnicodeLineSepBody),
             pyStr(nowIsoNano), pyStr(reduceSentinelSig), pyStr(reduceBody),
             pyStr(nowIsoNano), pyStr(reduceSentinelSig), pyStr(reduceBody),
             pyStr(nowIsoNano), pyStr(reduceSentinelSig), pyStr(reduceBody),
