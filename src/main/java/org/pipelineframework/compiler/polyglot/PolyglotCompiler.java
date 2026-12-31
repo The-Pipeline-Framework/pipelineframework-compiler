@@ -210,7 +210,7 @@ public final class PolyglotCompiler {
      */
     public static CompileResult compile(Target target, Path pipelineYaml, Path outputDirectory) throws IOException {
         Optional<Path> readQueriesSpec = Optional.empty();
-        if (target == Target.TYPESCRIPT) {
+        if (target == Target.TYPESCRIPT || target == Target.PYTHON) {
             Path siblingReadQueries = pipelineYaml.toAbsolutePath().normalize()
                 .resolveSibling(TypeScriptReadQueryEmitter.DEFAULT_SOURCE_FILE);
             if (Files.isRegularFile(siblingReadQueries)) {
@@ -272,9 +272,9 @@ public final class PolyglotCompiler {
         List<org.pipelineframework.orchestrator.release.PipelineReadQueryDescriptor> emittedQueries = List.of();
         Map<String, TypeScriptReadQueryEmitter.ReadQueryTypeBinding> readQueryTypes = Map.of();
         if (readQueriesSpec.isPresent()) {
-            if (target != Target.TYPESCRIPT) {
+            if (target != Target.TYPESCRIPT && target != Target.PYTHON) {
                 throw new IllegalArgumentException(
-                    "Read-query descriptor emission is currently supported only for the typescript target");
+                    "Read-query descriptor emission is supported only for typescript and python targets");
             }
             var emitted = TypeScriptReadQueryEmitter.emit(readQueriesSpec.orElseThrow(), typeModel);
             emittedQueries = emitted.descriptor().queries();
@@ -288,7 +288,10 @@ public final class PolyglotCompiler {
                 languageFiles.putAll(TypeScriptStubRenderer.render(plan));
                 languageFiles.putAll(TypeScriptLambdaRenderer.render(plan, emittedQueries, readQueryTypes));
             }
-            case PYTHON -> languageFiles.putAll(PythonStubRenderer.render(plan));
+            case PYTHON -> {
+                languageFiles.putAll(PythonStubRenderer.render(plan));
+                languageFiles.putAll(PythonLambdaRenderer.render(plan, emittedQueries, readQueryTypes));
+            }
             case PHP -> languageFiles.putAll(PhpStubRenderer.render(plan));
         }
         for (Map.Entry<String, String> entry : languageFiles.entrySet()) {

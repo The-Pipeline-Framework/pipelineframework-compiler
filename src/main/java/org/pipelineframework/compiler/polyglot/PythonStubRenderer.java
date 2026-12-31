@@ -43,7 +43,10 @@ final class PythonStubRenderer {
         sb.append("from __future__ import annotations\n\n");
         sb.append("from dataclasses import dataclass\n");
         sb.append("from decimal import Decimal\n");
+        sb.append("from types import MappingProxyType\n");
         sb.append("from typing import Any, Iterator, Literal, Mapping, Protocol, Sequence, TypeAlias\n\n");
+
+        sb.append("_EMPTY_MAP: Mapping[str, Any] = MappingProxyType({})\n\n");
 
         sb.append("class _UnsetType:\n");
         sb.append("    def __repr__(self) -> str:\n");
@@ -108,7 +111,11 @@ final class PythonStubRenderer {
             sb.append("class QueryConnectorContext:\n");
             sb.append("    operation: str\n");
             sb.append("    secrets: Mapping[str, str]\n");
-            sb.append("    scope: str | None = None\n\n");
+            sb.append("    scope: str | None = None\n");
+            sb.append("    app_config: Mapping[str, str] = _EMPTY_MAP\n");
+            sb.append("    dependencies: Sequence[Mapping[str, Any]] = ()\n");
+            sb.append("    dependency_secrets: Mapping[str, Mapping[str, str]] = _EMPTY_MAP\n");
+            sb.append("    app_secrets: Mapping[str, str] = _EMPTY_MAP\n\n");
 
             sb.append("@dataclass(frozen=True, slots=True)\n");
             sb.append("class CommandDispatchIdentity:\n");
@@ -122,14 +129,22 @@ final class PythonStubRenderer {
             sb.append("    operation: str\n");
             sb.append("    dispatch_identity: CommandDispatchIdentity\n");
             sb.append("    secrets: Mapping[str, str]\n");
-            sb.append("    scope: str | None = None\n\n");
+            sb.append("    scope: str | None = None\n");
+            sb.append("    app_config: Mapping[str, str] = _EMPTY_MAP\n");
+            sb.append("    dependencies: Sequence[Mapping[str, Any]] = ()\n");
+            sb.append("    dependency_secrets: Mapping[str, Mapping[str, str]] = _EMPTY_MAP\n");
+            sb.append("    app_secrets: Mapping[str, str] = _EMPTY_MAP\n\n");
 
             sb.append("@dataclass(frozen=True, slots=True)\n");
             sb.append("class CommandReconcileContext:\n");
             sb.append("    operation: str\n");
             sb.append("    recovery_target_identity: str\n");
             sb.append("    dispatch_identity: CommandDispatchIdentity\n");
-            sb.append("    secrets: Mapping[str, str]\n\n");
+            sb.append("    secrets: Mapping[str, str]\n");
+            sb.append("    app_config: Mapping[str, str] = _EMPTY_MAP\n");
+            sb.append("    dependencies: Sequence[Mapping[str, Any]] = ()\n");
+            sb.append("    dependency_secrets: Mapping[str, Mapping[str, str]] = _EMPTY_MAP\n");
+            sb.append("    app_secrets: Mapping[str, str] = _EMPTY_MAP\n\n");
 
             sb.append("class ConnectorHandlers(Protocol):\n");
             for (CompiledConnectorOperation q : plan.polyglotQueries()) {
